@@ -1,0 +1,187 @@
+# Nagios Plugin - check_defender_servers
+
+Plugin Nagios que consulta o **Microsoft Defender for Endpoint** via API Advanced Hunting para obter inventário de software, vulnerabilidades e dados de fim de suporte dos servidores, salvando tudo em JSON para visualização.
+
+## Funcionalidades
+
+- ✅ Consulta o **DeviceTvmSoftwareInventory** dos servidores (MachineGroup == "Servidores")
+- ✅ Relaciona com **DeviceTvmSoftwareVulnerabilities** por CVE
+- ✅ Classifica severidades: **CRITICAL** (suporte expirado), **WARNING** (CVE aberto), **OK**
+- ✅ Gera **JSON estruturado** (`defender_servidores.json`) para dashboards Nagios
+- ✅ Performance data para gráficos (PNP4Nagios, Grafana, etc.)
+- ✅ Versões em **PowerShell** e **Python** (multi-plataforma)
+
+## Requisitos
+
+### Python (Linux/Windows)
+| Item | Versão |
+|------|--------|
+| Python | 3.5+ (Debian 9 pode exigir atenção especial ao TLS/certificados) |
+| requests | 2.25.1 para Python 3.5 |
+
+```bash
+python3 -m pip install requests==2.25.1
+```
+
+### PowerShell (Windows)
+| Item | Versão |
+|------|--------|
+| PowerShell | 7.0+ |
+| Módulo MSAL.PS | opcional |
+
+```powershell
+# Opcional, mas recomendado para debug
+Install-Module -Name MSAL.PS -Scope CurrentUser -Force
+```
+
+### Azure AD
+- App Registration com permissão **Advanced Hunting.Read.All**
+- Client Secret gerado
+- Tenant ID, Client ID e Client Secret
+
+## Instalação
+
+### 1. Copiar o plugin
+
+```bash
+# Linux (Nagios)
+sudo cp check_defender_servers.py /usr/lib/nagios/plugins/
+sudo chmod +x /usr/lib/nagios/plugins/check_defender_servers.py
+
+# Windows (NSClient++ / NCPA)
+copy check_defender_servers.ps1 C:\Program Files\NSClient++\scripts\
+```
+
+### 2. Configurar credenciais
+
+Via variáveis de ambiente (recomendado para produção):
+
+```bash
+# /etc/profile.d/defender.sh
+export DEFENDER_TENANT_ID="seu-tenant-id"
+export DEFENDER_CLIENT_ID="seu-client-id"
+export DEFENDER_CLIENT_SECRET="seu-client-secret"
+```
+
+Ou via arquivo de configuração do Nagios com argumentos `-t -c -s`.
+
+### 3. Configurar o Nagios
+
+Adicione ao `/etc/nagios/nagios.cfg` ou ao seu arquivo de configuração de comandos:
+
+```cfg
+# Comando
+define command {
+    command_name    check_defender_servers
+    command_line    /usr/lib/nagios/plugins/check_defender_servers.py -d /var/lib/nagios/defender_json $ARG1$
+}
+
+# Serviço
+define service {
+    use                     generic-service
+    host_name               localhost
+    service_description     Defender - Inventário de Servidores
+    check_command           check_defender_servers!
+    check_interval          360          # a cada 6 horas
+    retry_interval          30
+}
+```
+
+### 4. Diretório de saída
+
+Crie o diretório para os JSONs e torne acessível pelo Nagios:
+
+```bash
+sudo mkdir -p /var/lib/nagios/defender_json
+sudo chown nagios:nagios /var/lib/nagios/defender_json
+```
+
+## JSON de Saída
+
+O arquivo `defender_servidores.json` contém:
+
+```json
+{
+  "metadata": {
+    "plugin": "check_defender_servers",
+    "version": "1.0.0",
+    "timestamp": "2026-11-25 16:30:00"
+  },
+  "summary": {
+    "total_linhas": 284,
+    "ok": 250,
+    "warning": 30,
+    "critical": 4,
+    "softwares_com_cve": 28,
+    "softwares_fora_de_suporte": 6
+  },
+  "critical": {
+    "count": 4,
+    "items": [
+      {
+        "Fabricante": "Microsoft",
+        "Software": "Windows Server 2012 R2",
+        "VersaoInstalada": "6.3.9600",
+        "Maquinas": "SRV-01, SRV-02",
+        "CVEsAssociados": "CVE-2024-XXXX, CVE-2024-YYYY",
+        "AtualizacoesRecomendadas": ["Security Update KB123456"],
+        "EndOfSupportStatus": "EOL",
+        "EndOfSupportDate": "2023-10-10T00:00:00Z",
+        "DiasAposEOS": 1142,
+        "Severidade": "CRITICAL"
+      }
+    ]
+  },
+  "warning": { ... },
+  "data": [ ... ]
+}
+```
+
+## Dashboards
+
+### Visualizar no Nagios Web
+
+Use o **JSON Query** no **check_json** ou crie um **extinfo** customizado.
+
+### Exemplo: extraindo dados com jq
+
+```bash
+# Total de softwares críticos
+jq '.summary.critical' /var/lib/nagios/defender_json/defender_servidores.json
+
+# Listar softwares com suporte expirado
+jq -r '.critical.items[] | "\(.Software) v\(.VersaoInstalada) em \(.Maquinas) - \(.DiasAposEOS) dias EOS"' \
+  /var/lib/nagios/defender_json/defender_servidores.json
+
+# Top 10 softwares com mais CVEs
+jq -r '.data[] | select(.CVEsAssociados != "") | "\(.Fabricante)/\(.Software): \(.CVEsAssociados)"' \
+  /var/lib/nagios/defender_json/defender_servidores.json | head -10
+```
+
+## Teste Manual
+
+```bash
+# Teste direto
+python3 check_defender_servers.py \
+  -t "seu-tenant" \
+  -c "seu-client" \
+  -s "seu-secret" \
+  -d /tmp \
+  -v
+
+# Deve retornar:
+# DEFENDER OK - 250 softwares verificados, sem alertas | total=250 critical=0 warning=0 ok=250
+```
+
+## Agendamento (cron)
+
+Se não usar Nagios diretamente, rode via cron:
+
+```bash
+# /etc/cron.d/defender-check
+0 */6 * * * nagios /usr/lib/nagios/plugins/check_defender_servers.py -d /var/lib/nagios/defender_json 2>&1 | logger -t defender-check
+```
+
+## Licença
+
+MIT

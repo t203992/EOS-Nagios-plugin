@@ -1,0 +1,2 @@
+# Para Python 3.5.3 (Debian 9), use versão final compatível.
+requests==2.25.1
