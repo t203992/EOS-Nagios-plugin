@@ -1,5 +1,8 @@
 # Nagios Plugin - check_defender_servers
 
+> Manual completo de instalação/operação no servidor: [MANUAL_SERVIDOR.md](MANUAL_SERVIDOR.md)
+
+
 Plugin Nagios que consulta o **Microsoft Defender for Endpoint** via API Advanced Hunting para obter inventário de software, vulnerabilidades e dados de fim de suporte dos servidores, salvando tudo em JSON para visualização.
 
 ## Funcionalidades
@@ -27,11 +30,10 @@ python3 -m pip install requests==2.25.1
 | Item | Versão |
 |------|--------|
 | PowerShell | 7.0+ |
-| Módulo MSAL.PS | opcional |
+| (não necessário) |
 
 ```powershell
-# Opcional, mas recomendado para debug
-Install-Module -Name MSAL.PS -Scope CurrentUser -Force
+# Não requer módulos adicionais para a versão PowerShell (usa OAuth2 nativo).
 ```
 
 ### Azure AD
@@ -185,3 +187,4 @@ Se não usar Nagios diretamente, rode via cron:
 ## Licença
 
 MIT
+
