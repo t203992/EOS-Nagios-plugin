@@ -9,16 +9,22 @@ O resultado é salvo em JSON para uso no Nagios.
 - Entra no JSON: item com EOS informado pelo Defender **ou** EOS encontrado no `endoflife.date`.
 - Não entra no JSON: item sem EOS nas duas origens.
 
-## Arquivos no servidor (tcesrvprmon01)
+## Onde fica cada arquivo (direto)
 
-| Item | Caminho | Observação |
-|---|---|---|
-| Plugin (executável) | `/usr/lib/nagios/plugins/check_defender_servers.py` | Script principal usado pelo Nagios |
-| Arquivo de credenciais | `/opt/nagios/etc/defender.env` | Contém Tenant/Client/Secret. Permissão `600`, dono `nagios:nagios` |
-| JSON gerado | `/opt/nagios/end_of_support/dados/defender_servidores.json` | Saída consumida pelo processo/Nagios |
-| Diretório de dados | `/opt/nagios/end_of_support/dados/` | Deve ser gravável pelo `nagios` |
-| Configuração Nagios (comando/serviço) | `/opt/nagios/etc/conf.d/defender.cfg` | Definição do check no Nagios |
-| Config principal Nagios | `/opt/nagios/etc/nagios.cfg` | Usada na validação (`nagios -v`) |
+**No servidor (tcesrvprmon01):**
+- Plugin: `/usr/lib/nagios/plugins/check_defender_servers.py`
+- Credenciais: `/opt/nagios/etc/defender.env`
+- JSON gerado: `/opt/nagios/end_of_support/dados/defender_servidores.json`
+- Pasta do JSON: `/opt/nagios/end_of_support/dados/`
+- Config do check no Nagios: `/opt/nagios/etc/conf.d/defender.cfg`
+- Config principal do Nagios: `/opt/nagios/etc/nagios.cfg`
+
+**No seu PC (origem):**
+- Projeto: `C:\Users\t203992\nagios-defender-plugin\`
+- Script principal: `C:\Users\t203992\nagios-defender-plugin\check_defender_servers.py`
+
+**No GitHub:**
+- Repositório: `https://github.com/t203992/EOS-Nagios-plugin`
 
 ## Repositório
 - GitHub: `https://github.com/t203992/EOS-Nagios-plugin`
