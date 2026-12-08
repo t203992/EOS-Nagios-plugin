@@ -44,38 +44,56 @@ O resultado é salvo em JSON para uso no Nagios.
 
 ### 2) endoflife.date (fonte de enriquecimento)
 
-**Tipo:** API pública JSON.  
-**Autenticação:** não requer (consulta pública).
+**Tipo:** API pública JSON (sem autenticação).  
+**Base URL:** `https://endoflife.date/api`
 
-**Quando é consultada:**
-- Somente para itens em que o Defender **não trouxe EOS útil** (sem data/status útil de EOS).
-- Pode ser desativada com `--skip-eol`.
+#### Endpoints usados
 
-**Fluxo de comunicação:**
-1. O plugin carrega o catálogo de produtos:
+1. **Listar produtos disponíveis (catálogo)**
    - `GET https://endoflife.date/api/all.json`
-2. Para um produto candidato (match por nome/alias), consulta os ciclos:
-   - `GET https://endoflife.date/api/{produto}.json`
-3. O plugin tenta escolher o ciclo mais compatível com a versão instalada.
-4. Se encontrar dados úteis, preenche campos EOL no JSON.
+   - Resposta: lista JSON de slugs de produtos (ex.: `["windows", "ubuntu", "openssl", ...]`)
+   - Uso no plugin: carregar o catálogo uma vez por execução para validar se existe produto correspondente.
 
-**Dados usados do endoflife.date:**
-- `cycle`
-- `eol` (data ou boolean)
-- `support`
-- `latest`
-- `latestReleaseDate`
-- `link`
+2. **Consultar ciclos/versões de um produto**
+   - `GET https://endoflife.date/api/{product}.json`
+   - Exemplo: `GET https://endoflife.date/api/openssl.json`
+   - Resposta: lista de objetos (um por ciclo/versão), com campos como:
+     - `cycle` (ciclo/versão)
+     - `eol` (data de fim de vida ou boolean)
+     - `support` (fim de suporte ou boolean)
+     - `latest` (última versão disponível no ciclo)
+     - `latestReleaseDate`
+     - `link`
+     - `lts` (quando aplicável)
 
-**Campos gravados no JSON (enriquecimento):**
-- `FonteEOS` (`Defender` ou `endoflife.date`)
-- `EOLProduct`, `EOLCycle`, `EOLEndOfLife`, `EOLSupportEnd`
-- `EOLLatest`, `EOLLatestReleaseDate`, `EOLLink`, `EOLSourceURL`
+#### Quando o plugin chama a API
+- Somente quando o item do Defender **não tem EOS útil** (`EndOfSupportDate`/status ausente ou não informativo).
+- O plugin não consulta para itens que já possuem EOS do Defender.
+- Pode ser desativado com `--skip-eol`.
 
-**Limitações do match:**
-- O mapeamento nome do Defender -> produto endoflife.date é heurístico (normalização + aliases).
-- Nem todo software do Defender possui produto correspondente no endoflife.date.
-- Itens sem EOS em ambas as fontes são descartados do JSON final.
+#### Como o plugin faz o match (Defender -> endoflife.date)
+1. Normaliza nome do software/fabricante.
+2. Tenta aliases conhecidos (ex.: `.net framework` -> `dotnetfx`, `windows server` -> `windows-server`).
+3. Gera candidatos de slug e procura no catálogo (`all.json`).
+4. Se encontrar produto, baixa `/{product}.json`.
+5. Escolhe o ciclo mais compatível com a versão instalada (heurística por major/minor).
+6. Só enriquece se houver dados úteis (EOL/suporte/latest/link).
+
+#### Campos gravados no JSON (enriquecimento)
+- `FonteEOS` = `endoflife.date`
+- `EOLProduct` (slug do produto)
+- `EOLCycle`
+- `EOLEndOfLife` (data ou boolean, conforme API)
+- `EOLSupportEnd`
+- `EOLLatest`
+- `EOLLatestReleaseDate`
+- `EOLLink`
+- `EOLSourceURL` (`https://endoflife.date/{produto}`)
+
+#### Limitações
+- O mapeamento é heurístico; pode não encontrar correspondência para alguns nomes do Defender.
+- A API pode não ter o produto/ciclo exato.
+- Se não houver EOS no Defender nem no endoflife.date, o item é descartado do JSON final.
 
 ## Regra de inclusão no JSON
 - Entra no JSON: item com EOS informado pelo Defender **ou** EOS encontrado no `endoflife.date`.
