@@ -7,12 +7,21 @@ Plugin Nagios que consulta o **Microsoft Defender for Endpoint** via API Advance
 
 ## Funcionalidades
 
-- ✅ Consulta o **DeviceTvmSoftwareInventory** dos servidores (MachineGroup == "Servidores")
+- ✅ Consulta o **DeviceTvmSoftwareInventory** dos servidores (MachineGroup == "Servidores") via Microsoft Defender Advanced Hunting
 - ✅ Relaciona com **DeviceTvmSoftwareVulnerabilities** por CVE
-- ✅ Classifica severidades: **CRITICAL** (suporte expirado), **WARNING** (CVE aberto), **OK**
-- ✅ Gera **JSON estruturado** (`defender_servidores.json`) para dashboards Nagios
+- ✅ Enriquece com dados de EOS/atualização do **endoflife.date** quando o Defender não informa EOS
+- ✅ Mantém no JSON apenas itens com EOS no Defender ou no endoflife.date
+- ✅ Classifica severidades: **CRITICAL** (suporte expirado), **WARNING** (CVE/sem suporte), **OK**
+- ✅ Gera **JSON estruturado** (`defender_servidores.json`) para dashboards/Nagios
 - ✅ Performance data para gráficos (PNP4Nagios, Grafana, etc.)
-- ✅ Versões em **PowerShell** e **Python** (multi-plataforma)
+- ✅ Versões em **PowerShell** e **Python**
+
+## Fontes e comunicação (resumo)
+
+- **Defender (principal):** OAuth2 client credentials no Entra ID (`login.microsoftonline.com`) para obter token com scope `https://api.security.microsoft.com/.default`; depois `POST https://api.security.microsoft.com/api/advancedhunting/run` com a query KQL.
+- **endoflife.date (enriquecimento):** API pública sem autenticação (`GET /api/all.json` e `GET /api/{produto}.json`) para itens sem EOS no Defender.
+
+Detalhes completos: [MANUAL_SERVIDOR.md](MANUAL_SERVIDOR.md).
 
 ## Requisitos
 

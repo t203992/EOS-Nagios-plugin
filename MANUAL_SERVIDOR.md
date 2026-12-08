@@ -1,9 +1,81 @@
 # Manual - Plugin Nagios Defender / EOS
 
 ## Objetivo
-O plugin consulta o Microsoft Defender for Endpoint (Advanced Hunting) para coletar inventário de software em servidores e informações de fim de suporte (EOS). Quando o Defender não possui informação de EOS, o plugin consulta o catálogo público do `https://endoflife.date/` para tentar enriquecer os dados.
+O plugin consulta o **Microsoft Defender for Endpoint (Advanced Hunting)** para coletar inventário de software em servidores e informações de fim de suporte (EOS). Quando o Defender não possui informação de EOS, o plugin consulta a API pública do **endoflife.date** para tentar enriquecer os dados.
 
 O resultado é salvo em JSON para uso no Nagios.
+
+## Fontes de dados e comunicação
+
+### 1) Microsoft Defender for Endpoint (fonte principal)
+
+**Tipo:** API REST da Microsoft (Advanced Hunting).  
+**Autenticação:** OAuth2 Client Credentials (Azure Entra ID / Azure AD).
+
+**Fluxo de comunicação:**
+1. O plugin solicita token em:
+   - `POST https://login.microsoftonline.com/{TENANT_ID}/oauth2/v2.0/token`
+2. Corpo da requisição (form-urlencoded):
+   - `client_id`
+   - `client_secret`
+   - `scope=https://api.security.microsoft.com/.default`
+   - `grant_type=client_credentials`
+3. Com o `access_token`, o plugin executa a query KQL em:
+   - `POST https://api.security.microsoft.com/api/advancedhunting/run`
+4. Header:
+   - `Authorization: Bearer <token>`
+   - `Content-Type: application/json`
+5. Body:
+   - `{ "Query": "<KQL>" }`
+
+**Permissão necessária (Entra ID):**
+- API: `Microsoft Threat Protection`
+- Permissão de aplicativo: `AdvancedHunting.Read.All`
+- Consentimento de administrador: obrigatório
+
+**Dados obtidos do Defender (via KQL):**
+- Inventário de software (`DeviceTvmSoftwareInventory`)
+- Vulnerabilidades/CVEs (`DeviceTvmSoftwareVulnerabilities`)
+- Identificação do servidor (`DeviceInfo`, grupo `Servidores`)
+- Campos de EOS do Defender: `EndOfSupportStatus`, `EndOfSupportDate`
+- Campos calculados: `DiasAposEOS`, etc.
+
+**Observação:** o script usa a API Advanced Hunting do Microsoft 365 Defender (`api.security.microsoft.com`). As credenciais são lidas de variáveis de ambiente (`DEFENDER_TENANT_ID`, `DEFENDER_CLIENT_ID`, `DEFENDER_CLIENT_SECRET`).
+
+### 2) endoflife.date (fonte de enriquecimento)
+
+**Tipo:** API pública JSON.  
+**Autenticação:** não requer (consulta pública).
+
+**Quando é consultada:**
+- Somente para itens em que o Defender **não trouxe EOS útil** (sem data/status útil de EOS).
+- Pode ser desativada com `--skip-eol`.
+
+**Fluxo de comunicação:**
+1. O plugin carrega o catálogo de produtos:
+   - `GET https://endoflife.date/api/all.json`
+2. Para um produto candidato (match por nome/alias), consulta os ciclos:
+   - `GET https://endoflife.date/api/{produto}.json`
+3. O plugin tenta escolher o ciclo mais compatível com a versão instalada.
+4. Se encontrar dados úteis, preenche campos EOL no JSON.
+
+**Dados usados do endoflife.date:**
+- `cycle`
+- `eol` (data ou boolean)
+- `support`
+- `latest`
+- `latestReleaseDate`
+- `link`
+
+**Campos gravados no JSON (enriquecimento):**
+- `FonteEOS` (`Defender` ou `endoflife.date`)
+- `EOLProduct`, `EOLCycle`, `EOLEndOfLife`, `EOLSupportEnd`
+- `EOLLatest`, `EOLLatestReleaseDate`, `EOLLink`, `EOLSourceURL`
+
+**Limitações do match:**
+- O mapeamento nome do Defender -> produto endoflife.date é heurístico (normalização + aliases).
+- Nem todo software do Defender possui produto correspondente no endoflife.date.
+- Itens sem EOS em ambas as fontes são descartados do JSON final.
 
 ## Regra de inclusão no JSON
 - Entra no JSON: item com EOS informado pelo Defender **ou** EOS encontrado no `endoflife.date`.
