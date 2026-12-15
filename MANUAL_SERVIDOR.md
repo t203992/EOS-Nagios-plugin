@@ -3,7 +3,7 @@
 ## Objetivo
 O plugin consulta o **Microsoft Defender for Endpoint (Advanced Hunting)** para coletar inventário de software em servidores e informações de fim de suporte (EOS). Quando o Defender não possui informação de EOS, o plugin consulta a API pública do **endoflife.date** para tentar enriquecer os dados.
 
-**Versão documentada do plugin:** `202612151346`, no formato `AAAAMMDDHHMM`. O código contém essa versão no comentário inicial e a coleta a grava em `metadata.version` no JSON.
+**Versão documentada do plugin:** `202612151617`, no formato `AAAAMMDDHHMM`. O código contém essa versão no comentário inicial e a coleta a grava em `metadata.version` no JSON.
 
 O resultado é salvo em JSON. No Nagios, cada software com EOS em cada servidor tem seu próprio serviço, agrupado sob o host sintético **`EOS_DEFENDER`**. Uma coleta central atualiza o JSON; os serviços individuais só leem esse arquivo, sem repetir chamadas às APIs. A coluna Service identifica software e versão; `Status Information` identifica a máquina e informa prazo EOS, CVEs e atualizações recomendadas quando disponíveis.
 
@@ -13,7 +13,7 @@ Classificação padrão dos serviços individuais:
 - **OK (0):** EOS futuro em 60 dias ou mais.
 - **UNKNOWN (3):** servidor não consta no inventário ou JSON ausente/desatualizado.
 
-No check individual, a coluna Status recebe **CRITICAL** se houver CVE associado; recebe **WARNING** se o EOS estiver vencido ou faltar menos de 60 dias, sem CVE; e **OK** se o EOS futuro estiver a 60 dias ou mais. `Status Information` inicia com `VENCIDO - <hostname>` se o EOS já passou, ou `OK - <hostname>` se o EOS ainda é futuro; em seguida mostra prazo, data EOS e fonte (`Defender` ou `endoflife.date`). Se o estado for CRITICAL por CVE, a lista de CVEs também aparece no Status Information. O nome do software/versão fica em Service; a lista completa permanece no JSON caso exceda o espaço de saída do Nagios. Meses são aproximações de 30 dias; a data EOS exata acompanha o prazo.
+No check individual, a coluna Status recebe **CRITICAL** se houver CVE associado; recebe **WARNING** se o EOS estiver vencido ou faltar menos de 60 dias, sem CVE; e **OK** se o EOS futuro estiver a 60 dias ou mais. `Status Information` inicia com `VENCIDO - <hostname>` se o EOS já passou. Para EOS ainda futuro em estado **WARNING**, inicia com `OK - <hostname>`. Em estado geral **OK**, não acrescenta prefixo `OK`; mostra hostname, prazo, data e fonte. Se o estado for CRITICAL por CVE, a lista de CVEs também aparece. O nome do software/versão fica em Service; a lista completa permanece no JSON caso exceda o espaço de saída do Nagios. Meses são aproximações de 30 dias; a data EOS exata acompanha o prazo.
 
 ## Fontes de dados e comunicação
 
@@ -221,7 +221,7 @@ sudo /opt/nagios/bin/nagios -v /opt/nagios/etc/nagios.cfg
 sudo systemctl reload nagios
 ```
 
-O rascunho define **um serviço por software por servidor**, sob `EOS_DEFENDER`; ele não cria hosts Nagios para cada servidor monitorado. A coluna Service contém o nome do software/versão e um ID curto para unicidade. `Status Information` mostra somente o hostname e o prazo EOS (“venceu há”/“vence em”); não repete produto/versão, criticidade, fonte, CVEs ou recomendações. A criticidade fica na coluna Status, e os detalhes completos permanecem no JSON.
+O rascunho define **um serviço por software por servidor**, sob `EOS_DEFENDER`; ele não cria hosts Nagios para cada servidor monitorado. A coluna Service contém o nome do software/versão e um ID curto para unicidade. `Status Information` mostra hostname e prazo EOS (“venceu há”/“vence em”), além da fonte; quando CRITICAL por CVE, também lista os CVEs. Não repete produto/versão nem criticidade. A criticidade fica na coluna Status, e os detalhes completos permanecem no JSON. Os macros do service passam hostname e ItemId automaticamente; o operador não precisa procurar/copiar IDs para checagens normais.
 
 ### Configuração base do host e dos comandos
 

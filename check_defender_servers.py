@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Nagios Plugin - check_defender_servers.py
-Plugin version: 202612151346 (YYYYMMDDHHMM; timestamp assigned on 2026-12-15 13:46)
+Plugin version: 202612151617 (YYYYMMDDHHMM; timestamp assigned on 2026-12-15 16:17)
 
 Conecta ao Microsoft Defender for Endpoint via API, executa query KQL
 para inventário de software em servidores com vulnerabilidades e dados
@@ -749,6 +749,9 @@ def classify_eos_severity(row, critical_days=DEFAULT_EOS_CRITICAL_DAYS,
             return "WARNING"
         return "OK"
 
+    if row.get("EOLEndOfLife") is True or row.get("EOLSupportEnd") is False:
+        return "WARNING"
+
     # Status EOS explícito ou booleanos EOL sem data confirmam EOS, mas não
     # elevam o item a CRITICAL: sem CVE, fim de suporte é WARNING.
     status = str(row.get("EndOfSupportStatus") or "").strip().lower()
@@ -906,13 +909,18 @@ def format_machine_item(item):
 
 
 def format_machine_eos_line(item, machine_name=None):
-    """Status Information com hostname/EOS/fonte e CVEs dos itens críticos."""
-    prefix = "VENCIDO" if is_eos_expired(item) else "OK"
+    """Status Information: prefixa vencimento ou WARNING futuro, não OK geral."""
+    severity = item.get("SeveridadeEOS") or classify_eos_severity(item)
+    if is_eos_expired(item):
+        prefix = "VENCIDO"
+    elif severity == "WARNING":
+        prefix = "OK"
+    else:
+        prefix = None
     eos_detail = format_eos_for_server(item)
     source = item.get("FonteEOS")
     if source:
         eos_detail = "{0} - fonte={1}".format(eos_detail, source)
-    severity = item.get("SeveridadeEOS") or classify_eos_severity(item)
     cves = item.get("CVEsAssociados")
     if severity == "CRITICAL" and cves:
         if isinstance(cves, list):
@@ -928,9 +936,13 @@ def format_machine_eos_line(item, machine_name=None):
             if len(cve_text) > max_cve_chars:
                 cve_text = cve_text[:max_cve_chars - 3].rstrip(", ") + "..."
             eos_detail = "{0} - CVEs={1}".format(eos_detail, cve_text)
+    parts = []
+    if prefix:
+        parts.append(prefix)
     if machine_name:
-        return "{0} - {1} - {2}".format(prefix, machine_name, eos_detail)
-    return "{0} - {1}".format(prefix, eos_detail)
+        parts.append(machine_name)
+    parts.append(eos_detail)
+    return " - ".join(parts)
 
 
 def group_details_by_machine(items):
@@ -1481,7 +1493,7 @@ def main():
     output = {
         "metadata": {
             "plugin": "check_defender_servers",
-            "version": "202612151346",
+            "version": "202612151617",
             "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
             "timestamp_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": "Microsoft Defender for Endpoint - Advanced Hunting + endoflife.date",

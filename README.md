@@ -1,6 +1,6 @@
 # Nagios Plugin - check_defender_servers
 
-**Versão do plugin:** `202612151346` (`AAAAMMDDHHMM`, data/hora em que a versão foi escrita). O mesmo valor é gravado em `metadata.version` no JSON de cada coleta.
+**Versão do plugin:** `202612151617` (`AAAAMMDDHHMM`, data/hora em que a versão foi escrita). O mesmo valor é gravado em `metadata.version` no JSON de cada coleta.
 
 > Manual completo de instalação/operação no servidor: [MANUAL_SERVIDOR.md](MANUAL_SERVIDOR.md)
 
@@ -8,7 +8,7 @@
 
 O fluxo recomendado faz uma coleta central e salva o JSON. Depois, gera um serviço Nagios por combinação de software com EOS e servidor, agrupado sob o host sintético `EOS_DEFENDER`. Assim, a lista do Nagios mostra cada produto individualmente. A coluna Service contém software/versão; o Status Information informa a máquina, situação e prazo EOS. A criticidade fica na coluna Status.
 
-Classificação padrão: CVE associado = CRITICAL; EOS vencido ou futuro em menos de 60 dias, sem CVE = WARNING; EOS futuro em 60 dias ou mais, sem CVE = OK. O `Status Information` individual começa com `VENCIDO - <hostname>` se a data EOS passou ou `OK - <hostname>` se ainda vai vencer, seguido do prazo e da fonte (`Defender` ou `endoflife.date`). Quando houver CVEs e o check for CRITICAL, a lista de CVEs também aparece. Produto/versão ficam em Service. Cada check evita chamadas às APIs e consulta um único item do JSON.
+Classificação padrão: CVE associado = CRITICAL; EOS vencido ou futuro em menos de 60 dias, sem CVE = WARNING; EOS futuro em 60 dias ou mais, sem CVE = OK. O `Status Information` individual começa com `VENCIDO - <hostname>` se o EOS passou; para EOS futuro em WARNING começa com `OK - <hostname>`. Para itens OK não prefixa `OK`. Em seguida mostra o prazo e a fonte. Quando houver CVEs e o check for CRITICAL, a lista de CVEs também aparece. Produto/versão ficam em Service. Cada check evita chamadas às APIs e consulta um único item do JSON. Checks individuais recebem hostname e ItemId por macros de serviço; o operador não precisa procurar/digitar IDs manualmente.
 
 
 Plugin Nagios que consulta o **Microsoft Defender for Endpoint** via API Advanced Hunting para obter inventário de software, vulnerabilidades e dados de fim de suporte dos servidores, salvando tudo em JSON para visualização.
