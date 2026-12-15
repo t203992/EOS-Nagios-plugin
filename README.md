@@ -6,7 +6,7 @@
 
 O fluxo recomendado faz uma coleta central e salva o JSON. Depois, gera um serviço Nagios por combinação de software com EOS e servidor, agrupado sob o host sintético `EOS_DEFENDER`. Assim, a lista do Nagios mostra cada produto individualmente. A coluna Service contém software/versão; o Status Information informa a máquina, situação e prazo EOS. A criticidade fica na coluna Status.
 
-Limites padrão: EOS vencido = CRITICAL; EOS futuro em menos de 60 dias = WARNING; EOS em 60 dias ou mais = OK. O `Status Information` individual mostra só versão e prazo EOS em meses/dias, sem repetir a criticidade. CVEs e atualizações recomendadas permanecem no JSON. Cada check evita chamadas às APIs e consulta um único item do JSON.
+Limites padrão: EOS vencido = CRITICAL; EOS futuro em menos de 60 dias = WARNING; EOS em 60 dias ou mais = OK. O `Status Information` individual mostra somente hostname e prazo EOS em meses/dias. Produto/versão ficam em Service; criticidade fica em Status; CVEs, fonte e recomendações permanecem no JSON. Cada check evita chamadas às APIs e consulta um único item do JSON.
 
 
 Plugin Nagios que consulta o **Microsoft Defender for Endpoint** via API Advanced Hunting para obter inventário de software, vulnerabilidades e dados de fim de suporte dos servidores, salvando tudo em JSON para visualização.

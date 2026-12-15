@@ -219,7 +219,7 @@ sudo /opt/nagios/bin/nagios -v /opt/nagios/etc/nagios.cfg
 sudo systemctl reload nagios
 ```
 
-O rascunho define **um serviço por software por servidor**, sob `EOS_DEFENDER`; ele não cria hosts Nagios para cada servidor monitorado. A coluna Service contém somente fabricante/software/versão (e um ID curto para unicidade). `Status Information` contém hostname, estado de prazo (“venceu há”/“vence em”), fonte, versão mais recente e CVEs/atualizações recomendadas quando disponíveis; não repete a criticidade porque Nagios já a mostra na coluna Status. Isso evita a limitação de saída multilinha.
+O rascunho define **um serviço por software por servidor**, sob `EOS_DEFENDER`; ele não cria hosts Nagios para cada servidor monitorado. A coluna Service contém o nome do software/versão e um ID curto para unicidade. `Status Information` mostra somente o hostname e o prazo EOS (“venceu há”/“vence em”); não repete produto/versão, criticidade, fonte, CVEs ou recomendações. A criticidade fica na coluna Status, e os detalhes completos permanecem no JSON.
 
 ### Configuração base do host e dos comandos
 

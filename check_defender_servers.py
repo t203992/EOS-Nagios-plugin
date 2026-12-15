@@ -884,44 +884,15 @@ def format_machine_item(item):
 
 
 def format_machine_eos_line(item, machine_name=None):
-    """Status Information: máquina, prazo EOS e detalhes sem repetir o status."""
-    product = "{0} {1}".format(
-        item.get("Fabricante") or "",
-        item.get("Software") or "software sem nome",
-    ).strip()
-    if len(product) > 90:
-        product = product[:87] + "..."
-    version = item.get("VersaoInstalada") or "não informada"
-    if len(version) > 40:
-        version = version[:37] + "..."
-    # Só incluir campos pedidos para EOS na saída Nagios. CVEs, recomendações,
-    # fonte e outros atributos permanecem integralmente no JSON.
-    parts = ["{0} v{1}".format(product, version), format_eos_for_server(item)]
-    latest = item.get("EOLLatest")
-    if latest:
-        parts.append("versão mais recente={0}".format(latest))
-    source = item.get("FonteEOS")
-    if source:
-        parts.append("fonte={0}".format(source))
-    updates = item.get("AtualizacoesRecomendadas")
-    if updates:
-        if isinstance(updates, list):
-            update_text = ", ".join([str(value) for value in updates if value])
-        else:
-            update_text = str(updates)
-        if len(update_text) > 300:
-            update_text = update_text[:297] + "..."
-        parts.append("atualização recomendada={0}".format(update_text))
-    cves = item.get("CVEsAssociados")
-    if cves:
-        cves = str(cves)
-        if len(cves) > 500:
-            cves = cves[:497] + "..."
-        parts.append("CVEs={0}".format(cves))
-    detail = " - ".join(parts)
+    """Status Information: somente máquina e prazo EOS; sem duplicar colunas.
+
+    Nome do produto/versão já está em Service e severidade está em Status.
+    CVEs, fonte e recomendações completos ficam no JSON.
+    """
+    eos_detail = format_eos_for_server(item)
     if machine_name:
-        return "{0} - {1}".format(machine_name, detail)
-    return detail
+        return "{0} - {1}".format(machine_name, eos_detail)
+    return eos_detail
 
 
 def group_details_by_machine(items):
