@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
 Nagios Plugin - check_defender_servers.py
+Plugin version: 202612151346 (YYYYMMDDHHMM; timestamp assigned on 2026-12-15 13:46)
 
 Conecta ao Microsoft Defender for Endpoint via API, executa query KQL
 para inventário de software em servidores com vulnerabilidades e dados
@@ -1480,7 +1481,7 @@ def main():
     output = {
         "metadata": {
             "plugin": "check_defender_servers",
-            "version": "1.6.0",
+            "version": "202612151346",
             "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
             "timestamp_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": "Microsoft Defender for Endpoint - Advanced Hunting + endoflife.date",
