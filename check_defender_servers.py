@@ -22,6 +22,7 @@ Configuração (variáveis de ambiente):
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -49,6 +50,11 @@ NAGIOS_STATES = {
 
 EOL_API_BASE = "https://endoflife.date/api"
 EOL_TIMEOUT = 20
+# This Nagios Core 4.3 deployment reads up to about 4 KiB per plugin result.
+# Leave room for the summary and explicit truncation notice.
+NAGIOS_OUTPUT_MAX_BYTES = 3800
+DEFAULT_EOS_CRITICAL_DAYS = 0
+DEFAULT_EOS_WARNING_DAYS = 60
 
 # Aliases simples para melhorar match com endoflife.date (slug)
 EOL_ALIASES = {
@@ -145,7 +151,6 @@ DeviceTvmSoftwareInventory
 | join kind=leftouter (Vulnerabilidades)
     on DeviceId, SoftwareVendor, SoftwareName, SoftwareVersion
 | summarize
-    ListaMaquinas = make_set(Maquina),
     ListaCVEs = make_set_if(CveId, isnotempty(CveId)),
     AtualizacoesRecomendadas = make_set_if(
         RecommendedSecurityUpdate,
@@ -156,7 +161,8 @@ DeviceTvmSoftwareInventory
         SoftwareName,
         SoftwareVersion,
         EndOfSupportStatus,
-        EndOfSupportDate
+        EndOfSupportDate,
+        Maquina
 | extend
     SemDataEOS = iff(isnull(EndOfSupportDate), 1, 0),
     DiasAposEOS = iff(
@@ -172,7 +178,7 @@ DeviceTvmSoftwareInventory
 | project
     Fabricante = SoftwareVendor,
     Software = SoftwareName,
-    Maquinas = strcat_array(array_sort_asc(ListaMaquinas), ", "),
+    Maquinas = Maquina,
     VersaoInstalada = SoftwareVersion,
     CVEsAssociados = strcat_array(array_sort_asc(ListaCVEs), ", "),
     AtualizacoesRecomendadas,
@@ -331,7 +337,7 @@ def parse_date_value(value):
 
 
 def has_defender_eos(row):
-    """Retorna True se Defender trouxe informação útil de EOS."""
+    """True somente quando o Defender confirma data ou status explícito de EOS."""
     eos_date = row.get("EndOfSupportDate")
     eos_status = row.get("EndOfSupportStatus")
 
@@ -343,11 +349,17 @@ def has_defender_eos(row):
         return False
     if isinstance(eos_status, str):
         status = eos_status.strip().lower()
-        if status in ("", "unknown", "none", "null", "n/a", "na"):
+        if status in (
+            "", "unknown", "none", "null", "n/a", "na",
+            "supported", "ok", "in support", "not eos", "not end of support",
+        ):
             return False
-        # qualquer outro status é considerado informação
-        return True
-    return True
+        # Só aceitar estados explicitamente relacionados a fim de suporte.
+        return any(marker in status for marker in (
+            "eos", "eol", "unsupported", "not supported", "end of support",
+            "support ended", "out of support",
+        ))
+    return False
 
 
 def eol_days_after(eos_date_str, now_utc):
@@ -357,6 +369,72 @@ def eol_days_after(eos_date_str, now_utc):
         return None
     delta = now_utc - dt
     return int(delta.total_seconds() // 86400)
+
+
+def get_best_eos_date(item):
+    """Prioriza a data de suporte e usa data de EOL como fallback."""
+    candidates = [
+        item.get("EndOfSupportDate"),
+        item.get("EOLSupportEnd"),
+        item.get("EOLEndOfLife"),
+    ]
+    parsed = [(value, parse_date_value(value)) for value in candidates]
+    dated = [(value, dt) for value, dt in parsed if dt is not None]
+    if dated:
+        # Data já vencida tem prioridade; caso contrário, retorna o próximo
+        # vencimento mais próximo para não esconder suporte expirado.
+        past = [(value, dt) for value, dt in dated if dt <= datetime.now(timezone.utc)]
+        if past:
+            past.sort(key=lambda pair: pair[1], reverse=True)
+            return past[0][0]
+        dated.sort(key=lambda pair: pair[1])
+        return dated[0][0]
+    for value in candidates:
+        if isinstance(value, bool) and value is True:
+            return value
+    return None
+
+
+def apply_eos_timing(item, now_utc):
+    """Calcula dias até e desde o EOS usando a data disponível."""
+    eos_date = get_best_eos_date(item)
+    dt = parse_date_value(eos_date)
+    if dt is None:
+        item["DiasAteEOS"] = None
+        item["EOSDataAtingida"] = None
+        return item
+
+    seconds_until = (dt - now_utc).total_seconds()
+    item["EOSDataAtingida"] = seconds_until <= 0
+    if seconds_until > 0:
+        item["DiasAteEOS"] = int((seconds_until + 86399) // 86400)
+        item["DiasAposEOS"] = 0
+    else:
+        item["DiasAteEOS"] = 0
+        item["DiasAposEOS"] = int(abs(seconds_until) // 86400)
+    return item
+
+
+def is_eos_expired(item):
+    """Indica explicitamente que o EOS já foi atingido."""
+    eos_date = get_best_eos_date(item)
+    parsed_eos = parse_date_value(eos_date)
+    if parsed_eos is not None:
+        # Uma data futura é mais precisa que um status genérico como "EOS Version".
+        return parsed_eos <= datetime.now(timezone.utc)
+
+    if item.get("EOSDataAtingida") is True:
+        return True
+    days_past = item.get("DiasAposEOS")
+    if days_past is not None and days_past > 0:
+        return True
+    status = str(item.get("EndOfSupportStatus") or "").strip().lower()
+    if status in (
+        "eos", "eos version", "end of support", "end-of-support", "unsupported",
+        "out of support", "end of life", "eol",
+    ):
+        return True
+    return item.get("EOLEndOfLife") is True or item.get("EOLSupportEnd") is False
 
 
 def fetch_eol_products(session, verbose=False):
@@ -600,8 +678,11 @@ def lookup_endoflife_info(session, product_index, product_cache, vendor, softwar
         else:
             support_date = support_value.strip()
 
-    # se não tem nenhuma info útil, ignora
-    if not any([eol_date, eol_bool is not None, support_date, support_bool is not None, latest, link]):
+    # Confirmação endoflife.date: uma data eol, eol=true, ou uma data de fim
+    # de suporte. eol=false/support=false, latest e link isolados não provam EOS.
+    is_end_of_life = bool(eol_date) or eol_bool is True
+    has_support_end = bool(support_date)
+    if not (is_end_of_life or has_support_end):
         return None
 
     return {
@@ -616,41 +697,50 @@ def lookup_endoflife_info(session, product_index, product_cache, vendor, softwar
     }
 
 
-def classify_severity(row):
+def classify_severity(row, critical_days=DEFAULT_EOS_CRITICAL_DAYS,
+                      warning_days=DEFAULT_EOS_WARNING_DAYS):
     """
     Classifica severidade:
       - CRITICAL: produto com suporte expirado (DiasAposEOS > 0)
       - WARNING: suporte não 'Supported' ou possui CVEs ou EOL sinalizado
       - OK: demais
     """
-    try:
-        dias_eos = row.get("DiasAposEOS")
-        if dias_eos is not None and dias_eos > 0:
-            return "CRITICAL"
-    except (TypeError, ValueError):
-        pass
-
-    eol = row.get("EOLEndOfLife")
-    if eol is True:
+    dias_ate = row.get("DiasAteEOS")
+    if is_eos_expired(row):
         return "CRITICAL"
+
+    if dias_ate is not None:
+        if dias_ate <= critical_days:
+            return "CRITICAL"
+        if dias_ate <= warning_days:
+            return "WARNING"
 
     eos_status = row.get("EndOfSupportStatus")
     if eos_status and str(eos_status).strip().lower() not in ("supported", "ok", ""):
         return "WARNING"
 
-    if row.get("FonteEOS") == "endoflife.date":
-        # veio do endoflife.date: se tiver EOL boolean false mas sem data, manter atenção leve
-        if eol is False:
-            pass
-        elif row.get("EOLSupportEnd") is True:
-            pass
-        elif row.get("EOLSupportEnd") is False:
-            return "WARNING"
-
     cves = row.get("CVEsAssociados")
     if cves:
         return "WARNING"
 
+    return "OK"
+
+
+def classify_eos_severity(row, critical_days=DEFAULT_EOS_CRITICAL_DAYS,
+                          warning_days=DEFAULT_EOS_WARNING_DAYS):
+    """Classifica somente o risco de ciclo de vida, sem misturar CVEs."""
+    if is_eos_expired(row):
+        return "CRITICAL"
+    days_until = row.get("DiasAteEOS")
+    if days_until is not None:
+        if 0 < days_until < warning_days:
+            return "WARNING"
+        # A data de EOS é a referência principal. Um status textual genérico
+        # não deve transformar um EOS futuro (>= limite) em CRITICAL.
+        return "OK"
+    status = str(row.get("EndOfSupportStatus") or "").strip().lower()
+    if status in ("eos", "eos version", "unsupported", "out of support", "eol", "end of life"):
+        return "CRITICAL"
     return "OK"
 
 
@@ -666,6 +756,8 @@ def format_row_for_output(row):
         "EndOfSupportStatus": row.get("EndOfSupportStatus"),
         "EndOfSupportDate": row.get("EndOfSupportDate"),
         "DiasAposEOS": row.get("DiasAposEOS"),
+        "DiasAteEOS": row.get("DiasAteEOS"),
+        "EOSDataAtingida": row.get("EOSDataAtingida"),
         "FonteEOS": row.get("FonteEOS"),
         "EOLProduct": row.get("EOLProduct"),
         "EOLCycle": row.get("EOLCycle"),
@@ -676,18 +768,463 @@ def format_row_for_output(row):
         "EOLLink": row.get("EOLLink"),
         "EOLSourceURL": row.get("EOLSourceURL"),
         "Severidade": row.get("Severidade"),
+        "SeveridadeEOS": row.get("SeveridadeEOS"),
+        "ItemId": row.get("ItemId"),
     }
+
+
+def make_item_id(row):
+    """Cria uma chave estável para localizar um produto específico no JSON."""
+    key_fields = (
+        row.get("Maquinas"),
+        row.get("Fabricante"),
+        row.get("Software"),
+        row.get("VersaoInstalada"),
+        row.get("EndOfSupportDate"),
+        row.get("EOLProduct"),
+        row.get("EOLCycle"),
+        row.get("EOLEndOfLife"),
+        row.get("EOLSupportEnd"),
+    )
+    # Normaliza nomes porque KQL/inventários podem variar caixa ou trim entre
+    # coletas e a chave precisa continuar encontrando o item.
+    raw_values = [str(value or "").strip().lower() for value in key_fields]
+    raw = "\x1f".join(raw_values)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def make_item_id_legacy(row):
+    """ItemId calculation used by the first per-product service generator."""
+    key_fields = (
+        row.get("Maquinas"), row.get("Fabricante"), row.get("Software"),
+        row.get("VersaoInstalada"), row.get("EndOfSupportDate"),
+        row.get("EOLProduct"), row.get("EOLCycle"),
+        row.get("EOLEndOfLife"), row.get("EOLSupportEnd"),
+    )
+    raw = "\x1f".join([str(value or "") for value in key_fields])
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def make_item_identity(row):
+    """Identidade de produto/versão dentro do inventário de uma máquina."""
+    return tuple([
+        str(row.get(key) or "").strip().lower()
+        for key in ("Maquinas", "Fabricante", "Software", "VersaoInstalada")
+    ])
 
 
 def build_nagios_perfdata(summary):
     """Gera performance data no formato Nagios."""
     return (
-        "total={total_linhas} critical={critical} warning={warning} ok={ok} "
+        "total={total_linhas} eos_servers={servidores_com_eos} "
+        "eos_expired={eos_expirados} eos_upcoming={eos_proximos} "
+        "eos_due_30d={eos_criticos_proximos} "
+        "critical={critical} warning={warning} ok={ok} "
         "com_cve={softwares_com_cve} fora_suporte={softwares_fora_de_suporte} "
         "enriquecidos_eol={enriquecidos_eol} descartados_sem_eos={descartados_sem_eos}".format(
             **summary
         )
     )
+
+
+def format_eos_for_server(item):
+    """Formata estado EOS com prazo futuro ou tempo vencido."""
+    eos_date = get_best_eos_date(item)
+    if eos_date is None or isinstance(eos_date, bool):
+        return item.get("EndOfSupportStatus") or "EOS confirmado; data não informada"
+    days_past = item.get("DiasAposEOS") or 0
+    days_until = item.get("DiasAteEOS") or 0
+    if days_past > 0:
+        return "venceu há {0} ({1})".format(format_months_days(days_past), eos_date)
+    if days_until > 0:
+        return "vence em {0} ({1})".format(format_months_days(days_until), eos_date)
+    return "venceu hoje ({0})".format(eos_date)
+
+
+def format_months_days(days):
+    """Formata duração aproximada usando meses convencionais de 30 dias."""
+    days = max(0, int(days))
+    months, remaining_days = divmod(days, 30)
+    parts = []
+    if months:
+        parts.append("{0} {1}".format(months, "mês" if months == 1 else "meses"))
+    if remaining_days or not parts:
+        parts.append("{0} {1}".format(
+            remaining_days, "dia" if remaining_days == 1 else "dias"
+        ))
+    return " e ".join(parts)
+
+
+def format_machine_item(item):
+    """Formata detalhe completo, incluindo versão, EOS, fonte, update e CVEs."""
+    product = "{0} {1}".format(
+        item.get("Fabricante") or "",
+        item.get("Software") or "software sem nome",
+    ).strip()
+    version = item.get("VersaoInstalada") or "não informada"
+    latest = item.get("EOLLatest") or "não informada"
+    parts = [
+        "{0} v{1}".format(product, version),
+        format_eos_for_server(item),
+    ]
+    if latest != "não informada":
+        parts.append("versão mais recente={0}".format(latest))
+    parts.append("fonte={0}".format(item.get("FonteEOS") or "não informada"))
+    updates = item.get("AtualizacoesRecomendadas")
+    if updates:
+        if isinstance(updates, list):
+            updates = ", ".join([str(value) for value in updates if value])
+        parts.append("atualização recomendada={0}".format(updates))
+    cves = item.get("CVEsAssociados")
+    if cves:
+        if len(cves) > 180:
+            cves = cves[:177] + "..."
+        parts.append("CVEs={0}".format(cves))
+    return " | ".join(parts)
+
+
+def format_machine_eos_line(item, machine_name=None):
+    """Status Information: máquina, prazo EOS e detalhes sem repetir o status."""
+    product = "{0} {1}".format(
+        item.get("Fabricante") or "",
+        item.get("Software") or "software sem nome",
+    ).strip()
+    if len(product) > 90:
+        product = product[:87] + "..."
+    version = item.get("VersaoInstalada") or "não informada"
+    if len(version) > 40:
+        version = version[:37] + "..."
+    # Só incluir campos pedidos para EOS na saída Nagios. CVEs, recomendações,
+    # fonte e outros atributos permanecem integralmente no JSON.
+    parts = ["{0} v{1}".format(product, version), format_eos_for_server(item)]
+    latest = item.get("EOLLatest")
+    if latest:
+        parts.append("versão mais recente={0}".format(latest))
+    source = item.get("FonteEOS")
+    if source:
+        parts.append("fonte={0}".format(source))
+    updates = item.get("AtualizacoesRecomendadas")
+    if updates:
+        if isinstance(updates, list):
+            update_text = ", ".join([str(value) for value in updates if value])
+        else:
+            update_text = str(updates)
+        if len(update_text) > 300:
+            update_text = update_text[:297] + "..."
+        parts.append("atualização recomendada={0}".format(update_text))
+    cves = item.get("CVEsAssociados")
+    if cves:
+        cves = str(cves)
+        if len(cves) > 500:
+            cves = cves[:497] + "..."
+        parts.append("CVEs={0}".format(cves))
+    detail = " - ".join(parts)
+    if machine_name:
+        return "{0} - {1}".format(machine_name, detail)
+    return detail
+
+
+def group_details_by_machine(items):
+    """Gera uma linha por servidor, listando seus softwares e seus EOS."""
+    grouped = {}
+    severity_order = {"CRITICAL": 0, "WARNING": 1, "OK": 2}
+    for item in items:
+        machine = item.get("Maquinas") or "máquina não informada"
+        grouped.setdefault(machine, []).append(item)
+
+    lines = []
+    for machine in sorted(grouped.keys(), key=lambda value: value.lower()):
+        machine_items = sorted(
+            grouped[machine],
+            key=lambda item: (
+                severity_order.get(item.get("SeveridadeEOS") or item.get("Severidade"), 3),
+                -(item.get("DiasAposEOS") or 0),
+                (item.get("Software") or "").lower(),
+            ),
+        )
+        details = []
+        for item in machine_items:
+            details.append(format_machine_item(item))
+        machine_state = machine_items[0].get("SeveridadeEOS") or "INFO"
+        lines.append("{0} | {1} | {2}".format(machine_state, machine, "; ".join(details)))
+
+    lines.sort(key=lambda line: (
+        0 if line.startswith("CRITICAL") else 1 if line.startswith("WARNING") else 2,
+        line.lower(),
+    ))
+    return lines
+
+
+def build_nagios_output(state, summary, machine_lines, json_path):
+    """Cria saída multilinha Nagios e limita-a ao tamanho lido pelo Core."""
+    state_name = {
+        STATE_OK: "OK",
+        STATE_WARNING: "WARNING",
+        STATE_CRITICAL: "CRITICAL",
+        STATE_UNKNOWN: "UNKNOWN",
+    }.get(state, "UNKNOWN")
+    first_line = (
+        "DEFENDER {0} - {1} servidores com software EOS; itens={2}; "
+        "EOS expirados={3}; EOS até 30d={4}; EOS 31-90d={5}; "
+        "detalhes por servidor abaixo | {6}"
+    ).format(
+        state_name,
+        summary["servidores_com_eos"],
+        summary["linhas_no_json"],
+        summary.get("eos_expirados", 0),
+        summary.get("eos_criticos_proximos", 0),
+        summary.get("eos_proximos", 0),
+        build_nagios_perfdata(summary),
+    )
+
+    output_lines = [first_line]
+    used_bytes = len((first_line + "\n").encode("utf-8"))
+    omitted = 0
+    for line in machine_lines:
+        line_bytes = len((line + "\n").encode("utf-8"))
+        # Reserve space to report truncation and the JSON path.
+        if used_bytes + line_bytes + 180 > NAGIOS_OUTPUT_MAX_BYTES:
+            omitted += 1
+            continue
+        output_lines.append(line)
+        used_bytes += line_bytes
+
+    if omitted:
+        tail = "... {0} itens omitidos pela capacidade de saída do Nagios; detalhes completos: {1}".format(
+            omitted, json_path
+        )
+        while output_lines and used_bytes + len((tail + "\n").encode("utf-8")) > NAGIOS_OUTPUT_MAX_BYTES:
+            removed = output_lines.pop()
+            used_bytes -= len((removed + "\n").encode("utf-8"))
+            if removed != first_line:
+                omitted += 1
+                tail = "... {0} itens omitidos pela capacidade de saída do Nagios; detalhes completos: {1}".format(
+                    omitted, json_path
+                )
+        output_lines.append(tail)
+
+    return "\n".join(output_lines)
+
+
+def check_single_machine(machine_name, json_path, max_json_age_hours=12):
+    """Emite um resultado Nagios independente para um servidor a partir do JSON."""
+    try:
+        with open(json_path, "r", encoding="utf-8") as json_file:
+            document = json.load(json_file)
+    except (IOError, ValueError) as exc:
+        print("DEFENDER UNKNOWN - Não foi possível ler o JSON: {0}".format(exc))
+        return STATE_UNKNOWN
+
+    metadata = document.get("metadata", {})
+    generated = parse_date_value(metadata.get("timestamp_utc"))
+    if generated is None:
+        print("EOS UNKNOWN - JSON sem timestamp válido: {0}".format(json_path))
+        return STATE_UNKNOWN
+    age_seconds = (datetime.now(timezone.utc) - generated).total_seconds()
+    if age_seconds < -300 or age_seconds > max_json_age_hours * 3600:
+        age_minutes = int(max(0, age_seconds) // 60)
+        print(
+            "EOS UNKNOWN - JSON desatualizado ({0} min); última coleta: {1}".format(
+                age_minutes, metadata.get("timestamp_utc")
+            )
+        )
+        return STATE_UNKNOWN
+
+    target = machine_name.strip().lower().rstrip(".")
+    all_rows = document.get("data", [])
+    rows = [
+        row for row in all_rows
+        if (row.get("Maquinas") or "").strip().lower().rstrip(".") == target
+    ]
+    known_servers = metadata.get("servers_seen", [])
+    if not rows:
+        # Allow short hostname only if it uniquely identifies one inventoried host.
+        matching_servers = [
+            server for server in known_servers
+            if (server or "").strip().lower().rstrip(".").split(".")[0]
+            == target.split(".")[0]
+        ]
+        if len(matching_servers) == 1:
+            matched = matching_servers[0].strip().lower().rstrip(".")
+            rows = [
+                row for row in all_rows
+                if (row.get("Maquinas") or "").strip().lower().rstrip(".") == matched
+            ]
+    if not rows:
+        known_match = any(
+            (server or "").strip().lower().rstrip(".") == target
+            for server in known_servers
+        )
+        if known_match:
+            print("EOS OK - {0}: nenhum software com EOS identificado".format(machine_name))
+            return STATE_OK
+        print("EOS UNKNOWN - Servidor não encontrado na coleta Defender: {0}".format(machine_name))
+        return STATE_UNKNOWN
+
+    severity_order = {"CRITICAL": 0, "WARNING": 1, "OK": 2}
+    rows.sort(key=lambda item: (
+        severity_order.get(item.get("SeveridadeEOS"), 3),
+        -(item.get("DiasAposEOS") or 0),
+        (item.get("Software") or "").lower(),
+    ))
+    if any(row.get("SeveridadeEOS") == "CRITICAL" for row in rows):
+        state = STATE_CRITICAL
+    elif any(row.get("SeveridadeEOS") == "WARNING" for row in rows):
+        state = STATE_WARNING
+    else:
+        state = STATE_OK
+
+    # Uma linha compacta por software com EOS. O serviço já está associado à
+    # máquina no Nagios; CVEs e recomendações ficam no JSON para evitar estourar
+    # o limite de saída do Nagios e preservar uma linha para cada software.
+    output_lines = []
+    used = 0
+    omitted = 0
+    for row in rows:
+        detail = format_machine_eos_line(row)
+        size = len((detail + "\n").encode("utf-8"))
+        if used + size + 120 > NAGIOS_OUTPUT_MAX_BYTES:
+            omitted += 1
+            continue
+        output_lines.append(detail)
+        used += size
+    if omitted:
+        output_lines.append(
+            "... detalhes truncados pelo limite de saída do Nagios; itens omitidos={0}; JSON completo: {1}".format(
+                omitted, json_path
+            )
+        )
+    print("\n".join(output_lines))
+    return state
+
+
+def check_single_item(machine_name, item_id, json_path, max_json_age_hours=12):
+    """Retorna um check Nagios por produto EOS em uma máquina."""
+    try:
+        with open(json_path, "r", encoding="utf-8") as json_file:
+            document = json.load(json_file)
+    except (IOError, ValueError) as exc:
+        print("UNKNOWN - não foi possível ler o inventário EOS: {0}".format(exc))
+        return STATE_UNKNOWN
+
+    metadata = document.get("metadata", {})
+    generated = parse_date_value(metadata.get("timestamp_utc"))
+    if generated is None:
+        print("UNKNOWN - JSON sem timestamp de coleta válido")
+        return STATE_UNKNOWN
+    age_seconds = (datetime.now(timezone.utc) - generated).total_seconds()
+    if age_seconds < -300 or age_seconds > max_json_age_hours * 3600:
+        print("UNKNOWN - inventário EOS desatualizado ({0} minutos)".format(
+            int(max(0, age_seconds) // 60)
+        ))
+        return STATE_UNKNOWN
+
+    machine_key = machine_name.strip().lower().rstrip(".")
+    all_rows = document.get("data", [])
+    machine_rows = [
+        row for row in all_rows
+        if (row.get("Maquinas") or "").strip().lower().rstrip(".") == machine_key
+    ]
+    # JSON produced before ItemId was introduced may not contain that field;
+    # calculate both current and legacy digests so older services don't go UNKNOWN.
+    matches = [
+        row for row in machine_rows
+        if item_id in (
+            row.get("ItemId"),
+            make_item_id(row),
+            make_item_id_legacy(row),
+        )
+    ]
+    if not matches and item_id:
+        # Older generated configs use a short digest suffix in service_description.
+        matches = [
+            row for row in machine_rows
+            if make_item_id(row).startswith(item_id[:8])
+            or make_item_id_legacy(row).startswith(item_id[:8])
+        ]
+    if len(matches) != 1:
+        print("UNKNOWN - produto EOS não encontrado de forma única no inventário")
+        return STATE_UNKNOWN
+
+    item = matches[0]
+    state_name = item.get("SeveridadeEOS") or "UNKNOWN"
+    state = {
+        "OK": STATE_OK,
+        "WARNING": STATE_WARNING,
+        "CRITICAL": STATE_CRITICAL,
+    }.get(state_name, STATE_UNKNOWN)
+    print(format_machine_eos_line(item, machine_name))
+    return state
+
+
+def generate_services_from_json(path, json_path):
+    """Gera serviços em arquivo separado a partir dos servidores do JSON.
+
+    O arquivo emitido não é um arquivo de configuração Nagios válido por si só;
+    ele é uma lista de objetos service para revisão/cópia após checar se os
+    servidores estão representados pelo host sintético EOS_DEFENDER.
+    """
+    try:
+        with open(json_path, "r", encoding="utf-8") as json_file:
+            document = json.load(json_file)
+    except (IOError, ValueError) as exc:
+        print("DEFENDER UNKNOWN - Não foi possível ler inventário JSON: {0}".format(exc))
+        return False
+    rows = [
+        row for row in document.get("data", [])
+        if (row.get("Maquinas") or "").strip()
+    ]
+    if not rows:
+        print("DEFENDER UNKNOWN - JSON sem produtos com EOS; nenhum serviço gerado.")
+        return False
+    lines = [
+        "# Um serviço Nagios por produto com EOS e por servidor.",
+        "# Agrupados no host EOS_DEFENDER; revise antes de incluir no Nagios.",
+        "",
+    ]
+    seen_services = set()
+    for row in rows:
+        machine = (row.get("Maquinas") or "").strip()
+        if not re.match(r"^[A-Za-z0-9._-]+$", machine):
+            continue
+        item_id = row.get("ItemId") or make_item_id(row)
+        service_key = (machine.lower(), item_id)
+        if service_key in seen_services:
+            continue
+        seen_services.add(service_key)
+        vendor = (row.get("Fabricante") or "").strip()
+        software = (row.get("Software") or "software").strip()
+        version = (row.get("VersaoInstalada") or "sem-versao").strip()
+        # Nome do serviço mostra somente o software; a máquina é exibida no
+        # Status Information. O digest mantém service_description único.
+        service_label = "EOS - {0} {1} v{2}".format(vendor, software, version).strip()
+        service_label = re.sub(r"[^A-Za-z0-9._ -]+", "-", service_label)
+        service_label = re.sub(r"\s+", " ", service_label).strip()
+        # Nagios exige descrições únicas sob o mesmo host sintético.
+        service_label = service_label[:120] + " [{0}]".format(item_id[:8])
+        lines.extend([
+            "define service {",
+            "    use                     generic-service",
+            "    host_name               EOS_DEFENDER",
+            "    service_description     {0}".format(service_label),
+            "    check_command           check_defender_item!{0}!{1}".format(machine, item_id),
+            "    check_interval          360",
+            "    retry_interval          30",
+            "    max_check_attempts      3",
+            "    notifications_enabled   0",
+            "}",
+            "",
+        ])
+    if not seen_services:
+        print("DEFENDER UNKNOWN - nenhum hostname compatível com serviços Nagios")
+        return False
+    try:
+        with open(path, "w", encoding="utf-8") as config_file:
+            config_file.write("\n".join(lines))
+    except IOError as exc:
+        print("DEFENDER UNKNOWN - Não foi possível gravar lista de serviços: {0}".format(exc))
+        return False
+    return True
 
 
 def main():
@@ -721,14 +1258,68 @@ def main():
         action="store_true",
         help="Não consulta endoflife.date (apenas dados do Defender)",
     )
+    parser.add_argument(
+        "--critical-days", type=int, default=DEFAULT_EOS_CRITICAL_DAYS,
+        help="Dias até EOS para marcar CRITICAL (padrão: 30)",
+    )
+    parser.add_argument(
+        "--warning-days", type=int, default=DEFAULT_EOS_WARNING_DAYS,
+        help="Dias restantes estritamente abaixo dos quais EOS é WARNING (padrão: 60)",
+    )
+    parser.add_argument(
+        "--check-machine", metavar="HOSTNAME",
+        help="Lê o JSON existente e retorna um estado Nagios somente para esse servidor",
+    )
+    parser.add_argument(
+        "--check-item", nargs=2, metavar=("HOSTNAME", "ITEM_ID"),
+        help="Check Nagios para um software EOS individual lendo o JSON existente",
+    )
+    parser.add_argument(
+        "--collect-only", action="store_true",
+        help="Atualiza o JSON e retorna OK se a coleta foi concluída; erros de coleta continuam sendo alertados",
+    )
+    parser.add_argument(
+        "--services-config-only", metavar="PATH",
+        help="Gera lista de serviços individuais por software/servidor a partir do JSON existente",
+    )
+    parser.add_argument(
+        "--json-file",
+        help="Caminho completo do JSON (padrão: <output-dir>/defender_servidores.json)",
+    )
+    parser.add_argument(
+        "--max-json-age-hours", type=int, default=12,
+        help="Idade máxima permitida para JSON no check por servidor (padrão: 12h)",
+    )
     args = parser.parse_args()
+
+    output_dir = args.output_dir
+    json_path = args.json_file or os.path.join(output_dir, "defender_servidores.json")
+    if args.services_config_only:
+        if not generate_services_from_json(args.services_config_only, json_path):
+            sys.exit(STATE_UNKNOWN)
+        print("DEFENDER OK - Lista de serviços por servidor gerada em {0}; revise antes de incluir no Nagios".format(
+            args.services_config_only
+        ))
+        sys.exit(STATE_OK)
+    if args.check_machine:
+        sys.exit(check_single_machine(
+            args.check_machine, json_path, args.max_json_age_hours
+        ))
+    if args.check_item:
+        sys.exit(check_single_item(
+            args.check_item[0], args.check_item[1], json_path,
+            args.max_json_age_hours,
+        ))
 
     # Credenciais: argumento > variável de ambiente
     tenant_id = args.tenant_id or get_env_or_die("DEFENDER_TENANT_ID")
     client_id = args.client_id or get_env_or_die("DEFENDER_CLIENT_ID")
     client_secret = args.client_secret or get_env_or_die("DEFENDER_CLIENT_SECRET")
-    output_dir = args.output_dir
     verbose = args.verbose
+
+    if args.warning_days < 1:
+        print("DEFENDER UNKNOWN - Limite warning-days precisa ser maior que zero.")
+        sys.exit(STATE_UNKNOWN)
 
     # Garante diretório de saída
     os.makedirs(output_dir, exist_ok=True)
@@ -763,6 +1354,8 @@ def main():
     enriched = []
     critical_items = []
     warning_items = []
+    accepted_defender_eos = 0
+    accepted_endoflife_eos = 0
     critical_count = 0
     warning_count = 0
     ok_count = 0
@@ -771,6 +1364,11 @@ def main():
     enriquecidos_eol = 0
     descartados_sem_eos = 0
     now_utc = datetime.now(timezone.utc)
+    servers_seen = sorted(set(
+        (row.get("Maquinas") or "").strip()
+        for row in results
+        if (row.get("Maquinas") or "").strip()
+    ))
 
     for row in results:
         item = {
@@ -809,7 +1407,7 @@ def main():
                 )
                 eol_lookup_cache[lookup_key] = eol_info
 
-            if eol_info:
+        if eol_info:
                 item.update(eol_info)
                 item["FonteEOS"] = "endoflife.date"
                 enriquecidos_eol += 1
@@ -824,13 +1422,28 @@ def main():
                 elif eol_end is True and item.get("DiasAposEOS") is None:
                     item["DiasAposEOS"] = 0
 
-        # Regra: só entra no JSON se houver EOS no Defender OU no endoflife.date
-        has_any_eos = defender_has_eos or bool(eol_info)
-        if not has_any_eos:
+        apply_eos_timing(item, now_utc)
+
+        # Apenas confirmação de ciclo de vida serve para publicar o item.
+        # Inventário Defender completo é o conjunto de candidatos; não implica
+        # por si só que o software tenha EOS.
+        has_eol_confirmation = defender_has_eos or eol_info is not None
+        if not has_eol_confirmation:
             descartados_sem_eos += 1
             continue
 
-        item["Severidade"] = classify_severity(item)
+        if defender_has_eos:
+            accepted_defender_eos += 1
+        elif eol_info is not None:
+            accepted_endoflife_eos += 1
+
+        item["Severidade"] = classify_severity(
+            item, args.critical_days, args.warning_days
+        )
+        item["SeveridadeEOS"] = classify_eos_severity(
+            item, args.critical_days, args.warning_days
+        )
+        item["ItemId"] = make_item_id(item)
         enriched.append(format_row_for_output(item))
 
         sev = item["Severidade"]
@@ -859,12 +1472,14 @@ def main():
     output = {
         "metadata": {
             "plugin": "check_defender_servers",
-            "version": "1.1.0",
+            "version": "1.5.0",
             "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
             "timestamp_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": "Microsoft Defender for Endpoint - Advanced Hunting + endoflife.date",
             "query": "DeviceTvmSoftwareInventory + DeviceTvmSoftwareVulnerabilities (Servidores)",
             "eol_enrichment": not args.skip_eol,
+            "eos_filter_policy": "Somente EOS confirmado pelo Defender ou endoflife.date",
+            "servers_seen": servers_seen,
         },
         "summary": {
             "total_linhas": len(results),
@@ -876,6 +1491,26 @@ def main():
             "softwares_fora_de_suporte": softwares_fora_suporte,
             "enriquecidos_eol": enriquecidos_eol,
             "descartados_sem_eos": descartados_sem_eos,
+            "confirmados_defender_eos": accepted_defender_eos,
+            "confirmados_endoflife_eos": accepted_endoflife_eos,
+            "servidores_com_eos": len(set(
+                item.get("Maquinas") for item in enriched if item.get("Maquinas")
+            )),
+            "servidores_consultados": len(servers_seen),
+            "eos_expirados": sum(
+                1 for item in enriched
+                if is_eos_expired(item)
+            ),
+            "eos_proximos": sum(
+                1 for item in enriched
+                if item.get("DiasAteEOS") is not None
+                and args.critical_days < item.get("DiasAteEOS") <= args.warning_days
+            ),
+            "eos_criticos_proximos": sum(
+                1 for item in enriched
+                if item.get("DiasAteEOS") is not None
+                and 0 < item.get("DiasAteEOS") <= args.critical_days
+            ),
         },
         "critical": {
             "count": critical_count,
@@ -888,48 +1523,34 @@ def main():
         "data": enriched,
     }
 
-    json_path = os.path.join(output_dir, "defender_servidores.json")
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(output, f, ensure_ascii=False, indent=2, default=str)
 
     if verbose:
         print("[DEBUG] JSON salvo em: {0}".format(json_path))
 
+    if args.collect_only:
+        print(
+            "DEFENDER OK - Coleta concluída; servidores={0}; linhas={1}; "
+            "itens_com_eos={2}; JSON={3}".format(
+                len(servers_seen), len(results), len(enriched), json_path
+            )
+        )
+        sys.exit(STATE_OK)
+
     # Performance data
     perfdata = build_nagios_perfdata(output["summary"])
 
-    # Mensagem Nagios
+    # Estado Nagios agregado; os checks por host consultam o JSON separadamente.
     if critical_count > 0:
-        top = critical_items[:5]
-        examples = "; ".join(
-            "{0} v{1} (+{2}d EOS)".format(
-                i.get("Software"), i.get("VersaoInstalada"), i.get("DiasAposEOS")
-            )
-            for i in top
-        )
-        msg = (
-            "DEFENDER CRITICAL - {0} softwares com suporte expirado "
-            "(ex: {1}) | {2}".format(critical_count, examples, perfdata)
-        )
         exit_code = STATE_CRITICAL
     elif warning_count > 0:
-        top = warning_items[:3]
-        examples = "; ".join(
-            "{0} (CVEs ou sem suporte)".format(i.get("Software")) for i in top
-        )
-        msg = (
-            "DEFENDER WARNING - {0} softwares em alerta "
-            "(ex: {1}) | {2}".format(warning_count, examples, perfdata)
-        )
         exit_code = STATE_WARNING
     else:
-        msg = (
-            "DEFENDER OK - {0} softwares verificados, sem alertas | {1}".format(
-                ok_count, perfdata
-            )
-        )
         exit_code = STATE_OK
 
+    machine_lines = group_details_by_machine(enriched)
+    msg = build_nagios_output(exit_code, output["summary"], machine_lines, json_path)
     print(msg)
     sys.exit(exit_code)
 

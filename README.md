@@ -2,6 +2,12 @@
 
 > Manual completo de instalação/operação no servidor: [MANUAL_SERVIDOR.md](MANUAL_SERVIDOR.md)
 
+### Checks individuais por servidor
+
+O fluxo recomendado faz uma coleta central e salva o JSON. Depois, gera um serviço Nagios por combinação de software com EOS e servidor, agrupado sob o host sintético `EOS_DEFENDER`. Assim, a lista do Nagios mostra cada produto individualmente. A coluna Service contém software/versão; o Status Information informa a máquina, situação e prazo EOS. A criticidade fica na coluna Status.
+
+Limites padrão: EOS vencido = CRITICAL; EOS futuro em menos de 60 dias = WARNING; EOS em 60 dias ou mais = OK. O `Status Information` individual mostra só versão e prazo EOS em meses/dias, sem repetir a criticidade. CVEs e atualizações recomendadas permanecem no JSON. Cada check evita chamadas às APIs e consulta um único item do JSON.
+
 
 Plugin Nagios que consulta o **Microsoft Defender for Endpoint** via API Advanced Hunting para obter inventário de software, vulnerabilidades e dados de fim de suporte dos servidores, salvando tudo em JSON para visualização.
 
@@ -23,6 +29,8 @@ Plugin Nagios que consulta o **Microsoft Defender for Endpoint** via API Advance
 
 Detalhes completos: [MANUAL_SERVIDOR.md](MANUAL_SERVIDOR.md).
 
+O inventário do Defender é usado como conjunto de candidatos. A inclusão final exige confirmação positiva de EOS pelo campo/status do Defender ou por data EOS/suporte do ciclo correspondente no endoflife.date. Inventariar um software, `eol=false`, `latest` ou link não basta para afirmar EOS; sem confirmação em nenhuma origem, o item fica fora do JSON de EOS e dos serviços.
+
 ## Requisitos
 
 ### Python (Linux/Windows)
@@ -39,11 +47,7 @@ python3 -m pip install requests==2.25.1
 | Item | Versão |
 |------|--------|
 | PowerShell | 7.0+ |
-| (não necessário) |
-
-```powershell
-# Não requer módulos adicionais para a versão PowerShell (usa OAuth2 nativo).
-```
+| Módulos | Verifique o script PowerShell; a implementação principal/documentada é Python |
 
 ### Azure AD
 - App Registration com permissão **Advanced Hunting.Read.All**
@@ -51,6 +55,8 @@ python3 -m pip install requests==2.25.1
 - Tenant ID, Client ID e Client Secret
 
 ## Instalação
+
+Para operação no servidor, siga o [manual detalhado](MANUAL_SERVIDOR.md). O exemplo abaixo é legado e não substitui a configuração de coleta central + serviços individuais descrita no manual.
 
 ### 1. Copiar o plugin
 
@@ -196,4 +202,3 @@ Se não usar Nagios diretamente, rode via cron:
 ## Licença
 
 MIT
-

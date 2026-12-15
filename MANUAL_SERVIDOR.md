@@ -3,7 +3,15 @@
 ## Objetivo
 O plugin consulta o **Microsoft Defender for Endpoint (Advanced Hunting)** para coletar inventário de software em servidores e informações de fim de suporte (EOS). Quando o Defender não possui informação de EOS, o plugin consulta a API pública do **endoflife.date** para tentar enriquecer os dados.
 
-O resultado é salvo em JSON para uso no Nagios.
+O resultado é salvo em JSON. No Nagios, cada software com EOS em cada servidor tem seu próprio serviço, agrupado sob o host sintético **`EOS_DEFENDER`**. Uma coleta central atualiza o JSON; os serviços individuais só leem esse arquivo, sem repetir chamadas às APIs. A coluna Service identifica software e versão; `Status Information` identifica a máquina e informa prazo EOS, CVEs e atualizações recomendadas quando disponíveis.
+
+Classificação padrão dos serviços individuais:
+- **CRITICAL (2):** EOS vencido.
+- **WARNING (1):** EOS futuro em menos de 60 dias.
+- **OK (0):** EOS futuro em 60 dias ou mais.
+- **UNKNOWN (3):** servidor não consta no inventário ou JSON ausente/desatualizado.
+
+No `Status Information` individual, o plugin não repete o hostname nem prefixa as linhas com `EOS CRITICAL`. Emite uma linha para cada software com informação de EOS, com estado próprio, versão instalada e prazo EOS (por exemplo, `CRITICAL - Apache httpd v2.2 - venceu há 10 meses (data)` ou `WARNING - openssl v3.0 - vence em 1 mês e 15 dias (data)`). Não use `|` entre os campos da mensagem: Nagios reserva esse caractere para separar perfdata e pode cortar o restante da saída. Meses são aproximações de 30 dias; a data EOS exata acompanha o prazo. O estado geral do serviço é o pior estado dos itens: CRITICAL prevalece sobre WARNING, que prevalece sobre OK.
 
 ## Fontes de dados e comunicação
 
@@ -95,9 +103,14 @@ O resultado é salvo em JSON para uso no Nagios.
 - A API pode não ter o produto/ciclo exato.
 - Se não houver EOS no Defender nem no endoflife.date, o item é descartado do JSON final.
 
-## Regra de inclusão no JSON
-- Entra no JSON: item com EOS informado pelo Defender **ou** EOS encontrado no `endoflife.date`.
-- Não entra no JSON: item sem EOS nas duas origens.
+## Política de filtro EOS (inventário e fontes)
+
+O Defender é consultado para obter o inventário completo dos servidores do grupo `Servidores`. Esse inventário é o conjunto de candidatos, **não** a confirmação de EOS. Para entrar no JSON e gerar check Nagios, cada candidato precisa ter confirmação positiva de EOS em uma destas fontes:
+
+1. **Defender:** `EndOfSupportDate` parseável ou status explicitamente relacionado a EOS/fim de suporte (por exemplo, `EOS Version`, `EOL` ou `Unsupported`). O status genérico `Supported` não conta como EOS.
+2. **endoflife.date:** data em `eol`, `eol=true`, ou data de fim de suporte em `support` para o ciclo identificado. `eol=false`, `support=false`, `latest` ou `link` isoladamente não provam EOS.
+
+Se o Defender não confirmar EOS, o plugin tenta identificar o produto/ciclo no endoflife.date. Se nenhuma fonte confirmar EOS, o software é excluído do JSON de EOS e dos serviços Nagios. O resumo JSON contabiliza `confirmados_defender_eos`, `confirmados_endoflife_eos` e `descartados_sem_eos` para auditoria.
 
 ## Onde fica cada arquivo (direto)
 
@@ -106,7 +119,9 @@ O resultado é salvo em JSON para uso no Nagios.
 - Credenciais: `/opt/nagios/etc/defender.env`
 - JSON gerado: `/opt/nagios/end_of_support/dados/defender_servidores.json`
 - Pasta do JSON: `/opt/nagios/end_of_support/dados/`
-- Config do check no Nagios: `/opt/nagios/etc/conf.d/defender.cfg`
+- Config base do check no Nagios: `/opt/nagios/etc/conf.d/defender_eos.cfg`
+- Config dos serviços individuais por software/servidor, gerada: `/opt/nagios/etc/conf.d/defender_machines.cfg`
+- Wrapper da coleta: `/usr/lib/nagios/plugins/check_defender_collect.sh`
 - Config principal do Nagios: `/opt/nagios/etc/nagios.cfg`
 
 **No seu PC (origem):**
@@ -177,13 +192,38 @@ No PowerShell (máquina local):
 
 ```powershell
 scp "C:\Users\t203992\nagios-defender-plugin\check_defender_servers.py" t203992.adm@tcesrvprmon01:/tmp/check_defender_servers.py
+scp "C:\Users\t203992\nagios-defender-plugin\check_defender_collect.sh" t203992.adm@tcesrvprmon01:/tmp/check_defender_collect.sh
 ```
 
 ### 2. Instalar no servidor
 ```bash
 sudo install -o root -g root -m 755 /tmp/check_defender_servers.py /usr/lib/nagios/plugins/check_defender_servers.py
+sudo install -o root -g root -m 755 /tmp/check_defender_collect.sh /usr/lib/nagios/plugins/check_defender_collect.sh
 python3 -m py_compile /usr/lib/nagios/plugins/check_defender_servers.py
 ```
+
+### Gerar serviços individuais a partir do JSON já coletado
+
+Depois da primeira coleta, gere um objeto `service` por software com EOS em cada servidor. **Revise o resultado antes de incluí-lo no Nagios**; o arquivo é um rascunho:
+
+```bash
+sudo /usr/bin/python3 /usr/lib/nagios/plugins/check_defender_servers.py \
+  -d /opt/nagios/end_of_support/dados \
+  --services-config-only /opt/nagios/etc/conf.d/defender_machines.cfg
+```
+
+Depois de revisar e ajustar o rascunho, coloque os serviços em um arquivo `.cfg` carregado pelo Nagios. Confirme em `/opt/nagios/etc/nagios.cfg` que o arquivo/diretório está incluído. Valide antes de recarregar:
+
+```bash
+sudo /opt/nagios/bin/nagios -v /opt/nagios/etc/nagios.cfg
+sudo systemctl reload nagios
+```
+
+O rascunho define **um serviço por software por servidor**, sob `EOS_DEFENDER`; ele não cria hosts Nagios para cada servidor monitorado. A coluna Service contém somente fabricante/software/versão (e um ID curto para unicidade). `Status Information` contém hostname, estado de prazo (“venceu há”/“vence em”), fonte, versão mais recente e CVEs/atualizações recomendadas quando disponíveis; não repete a criticidade porque Nagios já a mostra na coluna Status. Isso evita a limitação de saída multilinha.
+
+### Configuração base do host e dos comandos
+
+`defender_eos.cfg` precisa definir os comandos `check_defender_collect` e `check_defender_item`, o host sintético `EOS_DEFENDER` e o serviço de coleta. Use o exemplo versionado `nagios-example-config.cfg` como base. O serviço de coleta é informativo e não deve gerar notificação EOS. O arquivo gerado contém objetos `service` com `host_name EOS_DEFENDER`, portanto defina esse host uma única vez na configuração ativa.
 
 ## Teste manual
 
@@ -212,29 +252,49 @@ sudo -u nagios /usr/bin/env bash -c '
 
 ## Configuração no Nagios
 
-Arquivo: `/opt/nagios/etc/conf.d/defender.cfg`
+Arquivo: `/opt/nagios/etc/conf.d/defender_eos.cfg`
 
 ```cfg
 define command {
-    command_name    check_defender_servers
-    command_line    /usr/bin/env bash -c 'set -a; source /opt/nagios/etc/defender.env; set +a; exec /usr/bin/python3 /usr/lib/nagios/plugins/check_defender_servers.py -d /opt/nagios/end_of_support/dados'
+    command_name    check_defender_collect
+    command_line    /usr/lib/nagios/plugins/check_defender_collect.sh
+}
+
+define command {
+    command_name    check_defender_item
+    command_line    /usr/bin/python3 /usr/lib/nagios/plugins/check_defender_servers.py -d /opt/nagios/end_of_support/dados --check-item "$ARG1$" "$ARG2$"
+}
+
+define host {
+    use                     generic-host
+    host_name               EOS_DEFENDER
+    alias                   EOS - Microsoft Defender
+    address                 127.0.0.1
+    check_command           return-ok
+    notifications_enabled   0
 }
 
 define service {
     use                     generic-service
-    host_name               localhost
-    service_description     Defender - Inventario Servidores
-    check_command           check_defender_servers
+    host_name               EOS_DEFENDER
+    service_description     Defender - Atualização do inventário EOS
+    check_command           check_defender_collect
     check_interval          360
     retry_interval          30
     max_check_attempts      3
-    check_period            24x7
-    notification_interval   720
-    notification_period     24x7
+    notifications_enabled   0
 }
+
+# O arquivo defender_machines.cfg gerado contém um serviço por produto e máquina.
+# define service {
+#     use                     generic-service
+#     host_name               EOS_DEFENDER
+#     service_description     EOS - servidor - fabricante software versão
+#     check_command           check_defender_item!hostname!item-id
+# }
 ```
 
-> Ajuste `host_name` conforme o host/serviço padrão do ambiente.
+O serviço de coleta está agrupado sob `EOS_DEFENDER`; cada produto/servidor gera seu próprio serviço EOS individual sob esse host. O comando individual lê o item pelo hostname e pelo `ItemId` do JSON.
 
 ### Validar e recarregar
 ```bash
