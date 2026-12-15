@@ -3,6 +3,8 @@
 ## Objetivo
 O plugin consulta o **Microsoft Defender for Endpoint (Advanced Hunting)** para coletar inventário de software em servidores e informações de fim de suporte (EOS). Quando o Defender não possui informação de EOS, o plugin consulta a API pública do **endoflife.date** para tentar enriquecer os dados.
 
+**Versão documentada do plugin:** `202612151346`, no formato `AAAAMMDDHHMM`. O código contém essa versão no comentário inicial e a coleta a grava em `metadata.version` no JSON.
+
 O resultado é salvo em JSON. No Nagios, cada software com EOS em cada servidor tem seu próprio serviço, agrupado sob o host sintético **`EOS_DEFENDER`**. Uma coleta central atualiza o JSON; os serviços individuais só leem esse arquivo, sem repetir chamadas às APIs. A coluna Service identifica software e versão; `Status Information` identifica a máquina e informa prazo EOS, CVEs e atualizações recomendadas quando disponíveis.
 
 Classificação padrão dos serviços individuais:

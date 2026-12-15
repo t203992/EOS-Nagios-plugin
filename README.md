@@ -1,5 +1,7 @@
 # Nagios Plugin - check_defender_servers
 
+**Versão do plugin:** `202612151346` (`AAAAMMDDHHMM`, data/hora em que a versão foi escrita). O mesmo valor é gravado em `metadata.version` no JSON de cada coleta.
+
 > Manual completo de instalação/operação no servidor: [MANUAL_SERVIDOR.md](MANUAL_SERVIDOR.md)
 
 ### Checks individuais por servidor
@@ -121,7 +123,7 @@ O arquivo `defender_servidores.json` contém:
 {
   "metadata": {
     "plugin": "check_defender_servers",
-    "version": "1.0.0",
+    "version": "202612151346",
     "timestamp": "2026-11-25 16:30:00"
   },
   "summary": {
