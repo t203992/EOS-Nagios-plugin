@@ -728,19 +728,40 @@ def classify_severity(row, critical_days=DEFAULT_EOS_CRITICAL_DAYS,
 
 def classify_eos_severity(row, critical_days=DEFAULT_EOS_CRITICAL_DAYS,
                           warning_days=DEFAULT_EOS_WARNING_DAYS):
-    """Classifica somente o risco de ciclo de vida, sem misturar CVEs."""
-    if is_eos_expired(row):
+    """CVE sempre é CRITICAL; EOS expirado/próximo é WARNING."""
+    cves = row.get("CVEsAssociados")
+    if isinstance(cves, list):
+        has_cves = any(str(cve).strip() for cve in cves)
+    else:
+        has_cves = bool(str(cves or "").strip())
+    if has_cves:
         return "CRITICAL"
-    days_until = row.get("DiasAteEOS")
-    if days_until is not None:
+
+    eos_date = parse_date_value(get_best_eos_date(row))
+    if eos_date is not None:
+        if eos_date <= datetime.now(timezone.utc):
+            return "WARNING"
+        days_until = row.get("DiasAteEOS")
+        if days_until is None:
+            days_until = int((eos_date - datetime.now(timezone.utc)).total_seconds() // 86400)
         if 0 < days_until < warning_days:
             return "WARNING"
-        # A data de EOS é a referência principal. Um status textual genérico
-        # não deve transformar um EOS futuro (>= limite) em CRITICAL.
         return "OK"
+
+    # Status EOS explícito ou booleanos EOL sem data confirmam EOS, mas não
+    # elevam o item a CRITICAL: sem CVE, fim de suporte é WARNING.
     status = str(row.get("EndOfSupportStatus") or "").strip().lower()
-    if status in ("eos", "eos version", "unsupported", "out of support", "eol", "end of life"):
-        return "CRITICAL"
+    if status in (
+        "eos", "eos version", "end of support", "end-of-support", "unsupported",
+        "out of support", "end of life", "eol",
+    ) or row.get("EOLEndOfLife") is True or row.get("EOLSupportEnd") is False:
+        return "WARNING"
+
+    days_until = row.get("DiasAteEOS")
+    if days_until is not None:
+        if 0 <= days_until < warning_days:
+            return "WARNING"
+        return "OK"
     return "OK"
 
 
@@ -884,15 +905,31 @@ def format_machine_item(item):
 
 
 def format_machine_eos_line(item, machine_name=None):
-    """Status Information: somente máquina e prazo EOS; sem duplicar colunas.
-
-    Nome do produto/versão já está em Service e severidade está em Status.
-    CVEs, fonte e recomendações completos ficam no JSON.
-    """
+    """Status Information com hostname/EOS/fonte e CVEs dos itens críticos."""
+    prefix = "VENCIDO" if is_eos_expired(item) else "OK"
     eos_detail = format_eos_for_server(item)
+    source = item.get("FonteEOS")
+    if source:
+        eos_detail = "{0} - fonte={1}".format(eos_detail, source)
+    severity = item.get("SeveridadeEOS") or classify_eos_severity(item)
+    cves = item.get("CVEsAssociados")
+    if severity == "CRITICAL" and cves:
+        if isinstance(cves, list):
+            cve_values = [str(value).strip() for value in cves if str(value).strip()]
+            cve_text = ", ".join(cve_values)
+        else:
+            cve_text = str(cves).strip()
+        if cve_text:
+            # Each per-software service has room for its CVEs in Nagios output.
+            # Bound the line below Core's normal plugin-output size; JSON keeps
+            # the complete CVE set if an unusually large list needs truncation.
+            max_cve_chars = 2800
+            if len(cve_text) > max_cve_chars:
+                cve_text = cve_text[:max_cve_chars - 3].rstrip(", ") + "..."
+            eos_detail = "{0} - CVEs={1}".format(eos_detail, cve_text)
     if machine_name:
-        return "{0} - {1}".format(machine_name, eos_detail)
-    return eos_detail
+        return "{0} - {1} - {2}".format(prefix, machine_name, eos_detail)
+    return "{0} - {1}".format(prefix, eos_detail)
 
 
 def group_details_by_machine(items):
@@ -1443,7 +1480,7 @@ def main():
     output = {
         "metadata": {
             "plugin": "check_defender_servers",
-            "version": "1.5.0",
+            "version": "1.6.0",
             "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
             "timestamp_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": "Microsoft Defender for Endpoint - Advanced Hunting + endoflife.date",

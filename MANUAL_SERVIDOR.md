@@ -6,12 +6,12 @@ O plugin consulta o **Microsoft Defender for Endpoint (Advanced Hunting)** para 
 O resultado é salvo em JSON. No Nagios, cada software com EOS em cada servidor tem seu próprio serviço, agrupado sob o host sintético **`EOS_DEFENDER`**. Uma coleta central atualiza o JSON; os serviços individuais só leem esse arquivo, sem repetir chamadas às APIs. A coluna Service identifica software e versão; `Status Information` identifica a máquina e informa prazo EOS, CVEs e atualizações recomendadas quando disponíveis.
 
 Classificação padrão dos serviços individuais:
-- **CRITICAL (2):** EOS vencido.
-- **WARNING (1):** EOS futuro em menos de 60 dias.
+- **CRITICAL (2):** software com um ou mais CVEs associados.
+- **WARNING (1):** EOS já vencido, ou EOS futuro em menos de 60 dias, sem CVEs.
 - **OK (0):** EOS futuro em 60 dias ou mais.
 - **UNKNOWN (3):** servidor não consta no inventário ou JSON ausente/desatualizado.
 
-No `Status Information` individual, o plugin não repete o hostname nem prefixa as linhas com `EOS CRITICAL`. Emite uma linha para cada software com informação de EOS, com estado próprio, versão instalada e prazo EOS (por exemplo, `CRITICAL - Apache httpd v2.2 - venceu há 10 meses (data)` ou `WARNING - openssl v3.0 - vence em 1 mês e 15 dias (data)`). Não use `|` entre os campos da mensagem: Nagios reserva esse caractere para separar perfdata e pode cortar o restante da saída. Meses são aproximações de 30 dias; a data EOS exata acompanha o prazo. O estado geral do serviço é o pior estado dos itens: CRITICAL prevalece sobre WARNING, que prevalece sobre OK.
+No check individual, a coluna Status recebe **CRITICAL** se houver CVE associado; recebe **WARNING** se o EOS estiver vencido ou faltar menos de 60 dias, sem CVE; e **OK** se o EOS futuro estiver a 60 dias ou mais. `Status Information` inicia com `VENCIDO - <hostname>` se o EOS já passou, ou `OK - <hostname>` se o EOS ainda é futuro; em seguida mostra prazo, data EOS e fonte (`Defender` ou `endoflife.date`). Se o estado for CRITICAL por CVE, a lista de CVEs também aparece no Status Information. O nome do software/versão fica em Service; a lista completa permanece no JSON caso exceda o espaço de saída do Nagios. Meses são aproximações de 30 dias; a data EOS exata acompanha o prazo.
 
 ## Fontes de dados e comunicação
 
