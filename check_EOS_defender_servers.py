@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Nagios Plugin - check_EOS_defender_servers.py
-Plugin version: 202612161418 (YYYYMMDDHHMM; timestamp assigned on 2026-12-16 14:18)
+Plugin version: 202612161632 (YYYYMMDDHHMM; timestamp assigned on 2026-12-16 16:32)
 
 Conecta ao Microsoft Defender for Endpoint via API, executa query KQL
 para inventário de software em servidores com vulnerabilidades e dados
@@ -795,6 +795,7 @@ def format_row_for_output(row):
         "Severidade": row.get("Severidade"),
         "SeveridadeEOS": row.get("SeveridadeEOS"),
         "ItemId": row.get("ItemId"),
+        "ProductGroupId": row.get("ProductGroupId"),
     }
 
 
@@ -836,6 +837,90 @@ def make_item_identity(row):
         str(row.get(key) or "").strip().lower()
         for key in ("Maquinas", "Fabricante", "Software", "VersaoInstalada")
     ])
+
+
+def make_product_group_id(row):
+    """Stable key for same vendor/software/installed version across servers."""
+    fields = ("Fabricante", "Software", "VersaoInstalada")
+    raw_values = [str(row.get(field) or "").strip().lower() for field in fields]
+    raw = "\x1f".join(raw_values)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def split_cve_values(value):
+    """Returns normalized CVE identifiers from API list or comma text."""
+    if isinstance(value, list):
+        values = value
+    else:
+        values = str(value or "").split(",")
+    return set([str(item).strip() for item in values if str(item).strip()])
+
+
+def aggregate_product_rows(rows):
+    """Aggregates same product/version across machines into one Nagios item."""
+    unique_machines = sorted(set([
+        (row.get("Maquinas") or "").strip()
+        for row in rows if (row.get("Maquinas") or "").strip()
+    ]), key=lambda value: value.lower())
+    cves = set()
+    sources = set()
+    eos_dates = set()
+    for row in rows:
+        cves.update(split_cve_values(row.get("CVEsAssociados")))
+        for date_field in ("EndOfSupportDate", "EOLSupportEnd", "EOLEndOfLife"):
+            parsed_date = parse_date_value(row.get(date_field))
+            if parsed_date is not None:
+                eos_dates.add(parsed_date.strftime("%Y-%m-%d"))
+        row_sources = row.get("FontesEOS") or row.get("FonteEOS")
+        if isinstance(row_sources, (list, tuple, set)):
+            sources.update([str(value) for value in row_sources if value])
+        elif row_sources:
+            sources.add(str(row_sources))
+
+    severities = [
+        row.get("SeveridadeEOS") or classify_eos_severity(row)
+        for row in rows
+    ]
+    severity_order = {"CRITICAL": 0, "WARNING": 1, "OK": 2}
+    if "CRITICAL" in severities:
+        severity = "CRITICAL"
+    else:
+        # CVE crítico prevalece sempre. Sem CRITICAL, EOS vencido/curto é
+        # WARNING; se alguma máquina continua suportada/fora da janela, o
+        # agregado não deve alertar apenas por outra máquina já vencida.
+        warning_rows = [
+            row for row in rows
+            if (row.get("SeveridadeEOS") or classify_eos_severity(row)) == "WARNING"
+        ]
+        severity = "WARNING" if warning_rows else "OK"
+    # Aggregate the same product/version across hosts. For EOS timing, if any
+    # installation is already expired report the most recently expired date;
+    # otherwise report the nearest future EOS date.
+    dated_rows = [row for row in rows if parse_date_value(get_best_eos_date(row))]
+    if dated_rows:
+        expired_rows = [row for row in dated_rows if is_eos_expired(row)]
+        if expired_rows:
+            representative = max(
+                expired_rows, key=lambda row: row.get("DiasAposEOS") or 0
+            )
+        else:
+            representative = min(
+                dated_rows,
+                key=lambda row: row.get("DiasAteEOS")
+                if row.get("DiasAteEOS") is not None else 10 ** 9,
+            )
+    else:
+        representative = rows[0]
+
+    item = dict(representative)
+    item["Maquinas"] = unique_machines
+    item["CVEsAssociados"] = ", ".join(sorted(cves))
+    item["CVEsCount"] = len(cves)
+    item["EOSDates"] = sorted(eos_dates)
+    item["FontesEOS"] = sorted(sources)
+    item["SeveridadeEOS"] = severity
+    item["ProductGroupId"] = make_product_group_id(item)
+    return item
 
 
 def build_nagios_perfdata(summary):
@@ -909,7 +994,7 @@ def format_machine_item(item):
 
 
 def format_machine_eos_line(item, machine_name=None):
-    """Status Information: prefixa vencimento ou WARNING futuro, não OK geral."""
+    """Status Information agrega máquinas, situação EOS e contagem de CVEs."""
     severity = item.get("SeveridadeEOS") or classify_eos_severity(item)
     if is_eos_expired(item):
         prefix = "VENCIDO"
@@ -918,29 +1003,30 @@ def format_machine_eos_line(item, machine_name=None):
     else:
         prefix = None
     eos_detail = format_eos_for_server(item)
-    source = item.get("FonteEOS")
+    source = item.get("FontesEOS") or item.get("FonteEOS")
     if source:
+        if isinstance(source, (list, tuple, set)):
+            source = ", ".join(sorted(set([str(value) for value in source if value])))
         eos_detail = "{0} - fonte={1}".format(eos_detail, source)
     cves = item.get("CVEsAssociados")
     if severity == "CRITICAL" and cves:
-        if isinstance(cves, list):
-            cve_values = [str(value).strip() for value in cves if str(value).strip()]
-            cve_text = ", ".join(cve_values)
-        else:
-            cve_text = str(cves).strip()
-        if cve_text:
-            # Each per-software service has room for its CVEs in Nagios output.
-            # Bound the line below Core's normal plugin-output size; JSON keeps
-            # the complete CVE set if an unusually large list needs truncation.
-            max_cve_chars = 2800
-            if len(cve_text) > max_cve_chars:
-                cve_text = cve_text[:max_cve_chars - 3].rstrip(", ") + "..."
-            eos_detail = "{0} - CVEs={1}".format(eos_detail, cve_text)
+        cve_count = item.get("CVEsCount")
+        if cve_count is None:
+            cve_count = len(split_cve_values(cves))
+        if cve_count:
+            eos_detail = "{0} - CVEs ({1})".format(eos_detail, cve_count)
     parts = []
     if prefix:
         parts.append(prefix)
     if machine_name:
         parts.append(machine_name)
+    else:
+        machines = item.get("Maquinas") or []
+        if isinstance(machines, str):
+            machines = [machines]
+        machines = sorted(set([str(host).strip() for host in machines if str(host).strip()]), key=lambda value: value.lower())
+        if machines:
+            parts.append(", ".join(machines))
     parts.append(eos_detail)
     return " - ".join(parts)
 
@@ -1120,7 +1206,7 @@ def check_single_machine(machine_name, json_path, max_json_age_hours=12):
 
 
 def check_single_item(machine_name, item_id, json_path, max_json_age_hours=12):
-    """Retorna um check Nagios por produto EOS em uma máquina."""
+    """Retorna um check para um produto/versão agregado em várias máquinas."""
     try:
         with open(json_path, "r", encoding="utf-8") as json_file:
             document = json.load(json_file)
@@ -1140,41 +1226,24 @@ def check_single_item(machine_name, item_id, json_path, max_json_age_hours=12):
         ))
         return STATE_UNKNOWN
 
-    machine_key = machine_name.strip().lower().rstrip(".")
     all_rows = document.get("data", [])
-    machine_rows = [
-        row for row in all_rows
-        if (row.get("Maquinas") or "").strip().lower().rstrip(".") == machine_key
-    ]
-    # JSON produced before ItemId was introduced may not contain that field;
-    # calculate both current and legacy digests so older services don't go UNKNOWN.
+    group_id = item_id
     matches = [
-        row for row in machine_rows
-        if item_id in (
-            row.get("ItemId"),
-            make_item_id(row),
-            make_item_id_legacy(row),
-        )
+        row for row in all_rows
+        if (row.get("ProductGroupId") or make_product_group_id(row)) == group_id
     ]
-    if not matches and item_id:
-        # Older generated configs use a short digest suffix in service_description.
-        matches = [
-            row for row in machine_rows
-            if make_item_id(row).startswith(item_id[:8])
-            or make_item_id_legacy(row).startswith(item_id[:8])
-        ]
-    if len(matches) != 1:
-        print("UNKNOWN - produto EOS não encontrado de forma única no inventário")
+    if not matches:
+        print("UNKNOWN - grupo de software/versão não encontrado no inventário")
         return STATE_UNKNOWN
 
-    item = matches[0]
-    state_name = item.get("SeveridadeEOS") or "UNKNOWN"
+    item = aggregate_product_rows(matches)
+    state_name = item.get("SeveridadeEOS") or classify_eos_severity(item)
     state = {
         "OK": STATE_OK,
         "WARNING": STATE_WARNING,
         "CRITICAL": STATE_CRITICAL,
     }.get(state_name, STATE_UNKNOWN)
-    print(format_machine_eos_line(item, machine_name))
+    print(format_machine_eos_line(item))
     return state
 
 
@@ -1198,27 +1267,30 @@ def generate_services_from_json(path, json_path):
     if not rows:
         print("DEFENDER UNKNOWN - JSON sem produtos com EOS; nenhum serviço gerado.")
         return False
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(make_product_group_id(row), []).append(row)
+
     lines = [
-        "# Um serviço Nagios por produto com EOS e por servidor.",
+        "# Um serviço Nagios por fabricante/software/versão, agregado entre servidores.",
+        "# Status Information lista máquinas e a contagem de CVEs distintos.",
         "# Agrupados no host EOS_DEFENDER; revise antes de incluir no Nagios.",
         "",
     ]
-    seen_services = set()
-    for row in rows:
-        machine = (row.get("Maquinas") or "").strip()
-        if not re.match(r"^[A-Za-z0-9._-]+$", machine):
-            continue
-        item_id = row.get("ItemId") or make_item_id(row)
-        service_key = (machine.lower(), item_id)
-        if service_key in seen_services:
-            continue
-        seen_services.add(service_key)
+    for group_id in sorted(grouped.keys()):
+        group_rows = grouped[group_id]
+        row = aggregate_product_rows(group_rows)
+        item_id = group_id
         vendor = (row.get("Fabricante") or "").strip()
         software = (row.get("Software") or "software").strip()
         version = (row.get("VersaoInstalada") or "sem-versao").strip()
-        # Nome do serviço mostra somente o software; a máquina é exibida no
-        # Status Information. O digest mantém service_description único.
-        service_label = "EOS - {0} {1} v{2}".format(vendor, software, version).strip()
+        # Service shows the product/version; digest suffix keeps the object name
+        # unique for Nagios without adding hostnames to that column.
+        if normalize_text(vendor) == normalize_text(software):
+            product_label = software
+        else:
+            product_label = "{0} {1}".format(vendor, software).strip()
+        service_label = "EOS - {0} v{1}".format(product_label, version).strip()
         service_label = re.sub(r"[^A-Za-z0-9._ -]+", "-", service_label)
         service_label = re.sub(r"\s+", " ", service_label).strip()
         # Nagios exige descrições únicas sob o mesmo host sintético.
@@ -1228,7 +1300,7 @@ def generate_services_from_json(path, json_path):
             "    use                     generic-service",
             "    host_name               EOS_DEFENDER",
             "    service_description     {0}".format(service_label),
-            "    check_command           check_EOS_defender_item!{0}!{1}".format(machine, item_id),
+            "    check_command           check_EOS_defender_item!{0}".format(item_id),
             "    check_interval          360",
             "    retry_interval          30",
             "    max_check_attempts      3",
@@ -1238,8 +1310,8 @@ def generate_services_from_json(path, json_path):
             "}",
             "",
         ])
-    if not seen_services:
-        print("DEFENDER UNKNOWN - nenhum hostname compatível com serviços Nagios")
+    if not grouped:
+        print("DEFENDER UNKNOWN - nenhum grupo de produto/versão para serviços Nagios")
         return False
     try:
         with open(path, "w", encoding="utf-8") as config_file:
@@ -1294,8 +1366,8 @@ def main():
         help="Lê o JSON existente e retorna um estado Nagios somente para esse servidor",
     )
     parser.add_argument(
-        "--check-item", nargs=2, metavar=("HOSTNAME", "ITEM_ID"),
-        help="Check Nagios para um software EOS individual lendo o JSON existente",
+        "--check-item", metavar="PRODUCT_GROUP_ID",
+        help="Check Nagios de grupo de produto/versão lendo o JSON existente",
     )
     parser.add_argument(
         "--collect-only", action="store_true",
@@ -1330,8 +1402,7 @@ def main():
         ))
     if args.check_item:
         sys.exit(check_single_item(
-            args.check_item[0], args.check_item[1], json_path,
-            args.max_json_age_hours,
+            "", args.check_item, json_path, args.max_json_age_hours
         ))
 
     # Credenciais: argumento > variável de ambiente
@@ -1467,6 +1538,7 @@ def main():
             item, args.critical_days, args.warning_days
         )
         item["ItemId"] = make_item_id(item)
+        item["ProductGroupId"] = make_product_group_id(item)
         enriched.append(format_row_for_output(item))
 
         sev = item["Severidade"]
@@ -1495,13 +1567,14 @@ def main():
     output = {
         "metadata": {
             "plugin": "check_EOS_defender_servers",
-            "version": "202612161418",
+            "version": "202612161632",
             "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
             "timestamp_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": "Microsoft Defender for Endpoint - Advanced Hunting + endoflife.date",
             "query": "DeviceTvmSoftwareInventory + DeviceTvmSoftwareVulnerabilities (Servidores)",
             "eol_enrichment": not args.skip_eol,
             "eos_filter_policy": "Somente EOS confirmado pelo Defender ou endoflife.date",
+            "nagios_grouping": "Fabricante + software + versão instalada; servidores agregados; CVEs únicos",
             "servers_seen": servers_seen,
         },
         "summary": {
@@ -1517,7 +1590,11 @@ def main():
             "confirmados_defender_eos": accepted_defender_eos,
             "confirmados_endoflife_eos": accepted_endoflife_eos,
             "servidores_com_eos": len(set(
-                item.get("Maquinas") for item in enriched if item.get("Maquinas")
+                (item.get("Maquinas") or "").strip()
+                for item in enriched if (item.get("Maquinas") or "").strip()
+            )),
+            "grupos_produto_versao": len(set(
+                make_product_group_id(item) for item in enriched
             )),
             "servidores_consultados": len(servers_seen),
             "eos_expirados": sum(
@@ -1535,16 +1612,24 @@ def main():
                 and 0 < item.get("DiasAteEOS") <= args.critical_days
             ),
         },
-        "critical": {
-            "count": critical_count,
-            "items": critical_items,
-        },
-        "warning": {
-            "count": warning_count,
-            "items": warning_items,
-        },
+    "critical": {
+        "count": critical_count,
+        "items": critical_items,
+    },
+    "warning": {
+        "count": warning_count,
+        "items": warning_items,
+    },
         "data": enriched,
     }
+
+    product_groups = {}
+    for row in enriched:
+        product_groups.setdefault(make_product_group_id(row), []).append(row)
+    grouped_products = [aggregate_product_rows(group_rows) for group_rows in product_groups.values()]
+    output["summary"]["grupos_produto_versao"] = len(grouped_products)
+    output["data"] = enriched
+    output["product_groups"] = grouped_products
 
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(output, f, ensure_ascii=False, indent=2, default=str)
@@ -1555,8 +1640,9 @@ def main():
     if args.collect_only:
         print(
             "DEFENDER OK - Coleta concluída; servidores={0}; linhas={1}; "
-            "itens_com_eos={2}; JSON={3}".format(
-                len(servers_seen), len(results), len(enriched), json_path
+            "itens_com_eos={2}; grupos_produto_versao={3}; JSON={4}".format(
+                len(servers_seen), len(results), len(enriched),
+                output["summary"]["grupos_produto_versao"], json_path
             )
         )
         sys.exit(STATE_OK)

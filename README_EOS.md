@@ -1,6 +1,6 @@
 # Nagios Plugin - check_EOS_defender_servers
 
-**Versão do plugin:** `202612161418` (`AAAAMMDDHHMM`, data/hora em que a versão foi escrita). O mesmo valor é gravado em `metadata.version` no JSON de cada coleta.
+**Versão do plugin:** `202612161632` (`AAAAMMDDHHMM`, data/hora em que a versão foi escrita). O mesmo valor é gravado em `metadata.version` no JSON de cada coleta.
 
 Os serviços EOS gerados incluem o event handler `ack_EOS_problem` para reconhecer estados HARD WARNING/CRITICAL em transições sob `EOS_DEFENDER`. Isso os tira de `Services (Unhandled)` sem mudar o estado do check; problemas que já estavam HARD antes da instalação exigem acknowledge inicial pela interface. O usuário nagios precisa poder escrever no command file. Os serviços EOS mantêm notificações desligadas.
 
@@ -8,9 +8,9 @@ Os serviços EOS gerados incluem o event handler `ack_EOS_problem` para reconhec
 
 ### Checks individuais por servidor
 
-O fluxo recomendado faz uma coleta central e salva o JSON. Depois, gera um serviço Nagios por combinação de software com EOS e servidor, agrupado sob o host sintético `EOS_DEFENDER`. A coluna Service identifica software/versão, Status mostra a criticidade e Status Information apresenta hostname e prazo EOS.
+O fluxo recomendado faz uma coleta central e salva o JSON. Depois, agrupa por fabricante/software/versão e gera um único serviço Nagios por produto/versão, agregando as máquinas correspondentes sob `EOS_DEFENDER`. Status Information lista as máquinas, o prazo EOS representativo e a quantidade de CVEs distintos; não enumera CVE IDs. Os registros detalhados por servidor permanecem no JSON. Instale esta versão do plugin e execute uma nova coleta antes de gerar a configuração agrupada.
 
-Classificação padrão: CVE associado = CRITICAL; EOS vencido ou futuro em menos de 60 dias, sem CVE = WARNING; EOS futuro em 60 dias ou mais, sem CVE = OK. O `Status Information` individual começa com `VENCIDO - <hostname>` se o EOS passou; para EOS futuro em WARNING começa com `OK - <hostname>`. Para itens OK não prefixa `OK`. Em seguida mostra o prazo e a fonte. Quando houver CVEs e o check for CRITICAL, a lista de CVEs também aparece. Produto/versão ficam em Service. Cada check evita chamadas às APIs e consulta um único item do JSON. Checks individuais recebem hostname e ItemId por macros de serviço; o operador não precisa procurar/digitar IDs manualmente.
+Classificação padrão agregada: CVE associado em qualquer servidor = CRITICAL; EOS vencido ou futuro em menos de 60 dias, sem CVE = WARNING; EOS futuro em 60 dias ou mais, sem CVE = OK. Cada check lê um grupo de fabricante/software/versão no JSON, sem repetir consultas às APIs. O JSON mantém os registros individuais e todos os CVEs por servidor.
 
 ## Arquivos do projeto (nomes com EOS)
 
@@ -137,7 +137,7 @@ O arquivo `defender_servidores.json` contém:
 {
   "metadata": {
     "plugin": "check_EOS_defender_servers",
-    "version": "202612161404",
+    "version": "202612161632",
     "timestamp": "2026-11-25 16:30:00"
   },
   "summary": {

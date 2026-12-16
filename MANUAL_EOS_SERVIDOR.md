@@ -3,7 +3,7 @@
 ## Objetivo
 O plugin consulta o **Microsoft Defender for Endpoint (Advanced Hunting)** para coletar inventário de software em servidores e informações de fim de suporte (EOS). Quando o Defender não possui informação de EOS, o plugin consulta a API pública do **endoflife.date** para tentar enriquecer os dados.
 
-**Versão documentada do plugin:** `202612161418`, no formato `AAAAMMDDHHMM`. O código contém essa versão no comentário inicial e a coleta a grava em `metadata.version` no JSON.
+**Versão documentada do plugin:** `202612161632`, no formato `AAAAMMDDHHMM`. O código contém essa versão no comentário inicial e a coleta a grava em `metadata.version` no JSON.
 
 O resultado é salvo em JSON. No Nagios, cada software com EOS em cada servidor tem seu próprio serviço, agrupado sob o host sintético **`EOS_DEFENDER`**. Uma coleta central atualiza o JSON; os serviços individuais só leem esse arquivo, sem repetir chamadas às APIs. A coluna Service identifica software e versão; `Status Information` identifica a máquina e informa prazo EOS, CVEs e atualizações recomendadas quando disponíveis.
 
@@ -13,7 +13,7 @@ Classificação padrão dos serviços individuais:
 - **OK (0):** EOS futuro em 60 dias ou mais.
 - **UNKNOWN (3):** servidor não consta no inventário ou JSON ausente/desatualizado.
 
-No check individual, a coluna Status recebe **CRITICAL** se houver CVE associado; recebe **WARNING** se o EOS estiver vencido ou faltar menos de 60 dias, sem CVE; e **OK** se o EOS futuro estiver a 60 dias ou mais. `Status Information` inicia com `VENCIDO - <hostname>` se o EOS já passou. Para EOS ainda futuro em estado **WARNING**, inicia com `OK - <hostname>`. Em estado geral **OK**, não acrescenta prefixo `OK`; mostra hostname, prazo, data e fonte. Se o estado for CRITICAL por CVE, a lista de CVEs também aparece. O nome do software/versão fica em Service; a lista completa permanece no JSON caso exceda o espaço de saída do Nagios. Meses são aproximações de 30 dias; a data EOS exata acompanha o prazo.
+No check individual, a coluna Status recebe **CRITICAL** se houver CVE associado; recebe **WARNING** se o EOS estiver vencido ou faltar menos de 60 dias, sem CVE; e **OK** se o EOS futuro estiver a 60 dias ou mais. `Status Information` inicia com `VENCIDO - <hostname>` se o EOS já passou. Para EOS ainda futuro em estado **WARNING**, inicia com `OK - <hostname>`. Em estado geral **OK**, não acrescenta prefixo `OK`; mostra hostname, prazo, data e fonte. Se o estado for CRITICAL por CVE, mostra `CVEs (N)` com a quantidade, não os identificadores; a lista completa permanece no JSON. Meses são aproximações de 30 dias; a data EOS exata acompanha o prazo.
 
 ## Fontes de dados e comunicação
 
@@ -235,7 +235,7 @@ sudo /opt/nagios/bin/nagios -v /opt/nagios/etc/nagios.cfg
 sudo systemctl reload nagios
 ```
 
-O rascunho define **um serviço por software por servidor**, sob `EOS_DEFENDER`; ele não cria hosts Nagios para cada servidor monitorado. A coluna Service contém o nome do software/versão e um ID curto para unicidade. `Status Information` mostra hostname e prazo EOS (“venceu há”/“vence em”), além da fonte; quando CRITICAL por CVE, também lista os CVEs. Não repete produto/versão nem criticidade. A criticidade fica na coluna Status, e os detalhes completos permanecem no JSON. Os macros do service passam hostname e ItemId automaticamente; o operador não precisa procurar/copiar IDs para checagens normais.
+O rascunho agrupa por **fabricante + software + versão instalada**: um serviço agrega esse produto/versão entre servidores. A coluna Service identifica produto/versão. `Status Information` lista as máquinas do grupo, o prazo EOS representativo e a quantidade de CVEs distintos; não enumera IDs CVE. Se alguma instalação tem EOS vencido, usa a data vencida mais recente; caso contrário, usa o EOS futuro mais próximo. O JSON mantém datas, fontes, ciclos e CVEs por máquina. O estado considera o risco CVE e EOS agregado; CVE em qualquer máquina torna o grupo CRITICAL. Após instalar esta versão do plugin, execute nova coleta antes de regenerar os serviços, para que o JSON contenha os metadados de agrupamento atuais.
 
 Os serviços EOS gerados configuram `ack_EOS_problem` como event handler. Em uma transição para HARD WARNING/CRITICAL no host `EOS_DEFENDER`, o handler envia um acknowledge sticky para `/opt/nagios/var/rw/nagios.cmd`. Assim, saem de **Problems → Services (Unhandled)**, mas permanecem monitorados e visíveis em Services com seu estado real. Os problemas que já estavam HARD antes da instalação precisam de acknowledge inicial na interface; o event handler não é executado retroativamente. Verifique antes que o usuário Nagios pode escrever no command file; se não puder, não mude permissões sem o administrador. Com `notifications_enabled 0`, as notificações continuam desligadas.
 
@@ -280,7 +280,7 @@ define command {
 
 define command {
     command_name    check_EOS_defender_item
-    command_line    /usr/bin/python3 /usr/lib/nagios/plugins/check_EOS_defender_servers.py -d /opt/nagios/end_of_support/dados --check-item "$ARG1$" "$ARG2$"
+    command_line    /usr/bin/python3 /usr/lib/nagios/plugins/check_EOS_defender_servers.py -d /opt/nagios/end_of_support/dados --check-item "$ARG1$"
 }
 
 define command {
@@ -308,12 +308,13 @@ define service {
     notifications_enabled   0
 }
 
-# O arquivo check_EOS_defender_machines.cfg contém um serviço por produto/servidor.
+# O arquivo check_EOS_defender_machines.cfg contém um serviço por produto/versão,
+# agregando os servidores que compartilham a mesma versão.
 # define service {
 #     use                     generic-service
 #     host_name               EOS_DEFENDER
-#     service_description     EOS - servidor - fabricante software versão
-#     check_command           check_EOS_defender_item!hostname!item-id
+#     service_description     EOS - fabricante software versão
+#     check_command           check_EOS_defender_item!product-group-id
 # }
 ```
 
@@ -326,7 +327,7 @@ Cada serviço EOS gerado deve incluir:
 
 `event_handler_enabled 1` habilita o handler para as transições do serviço; não é necessário ativar obsessão/OCD de serviços para executar um event handler local.
 
-O serviço de coleta está agrupado sob `EOS_DEFENDER`; cada produto/servidor gera seu próprio serviço EOS individual sob esse host. O comando individual lê o item pelo hostname e pelo `ItemId` do JSON.
+O serviço de coleta está agrupado sob `EOS_DEFENDER`; cada fabricante/software/versão gera um serviço agregado sob esse host. O comando lê o grupo de produto pelo `ProductGroupId` do JSON.
 
 ### Validar e recarregar
 ```bash
