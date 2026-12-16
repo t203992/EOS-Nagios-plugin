@@ -3,7 +3,7 @@
 ## Objetivo
 O plugin consulta o **Microsoft Defender for Endpoint (Advanced Hunting)** para coletar inventário de software em servidores e informações de fim de suporte (EOS). Quando o Defender não possui informação de EOS, o plugin consulta a API pública do **endoflife.date** para tentar enriquecer os dados.
 
-**Versão documentada do plugin:** `202612151617`, no formato `AAAAMMDDHHMM`. O código contém essa versão no comentário inicial e a coleta a grava em `metadata.version` no JSON.
+**Versão documentada do plugin:** `202612161418`, no formato `AAAAMMDDHHMM`. O código contém essa versão no comentário inicial e a coleta a grava em `metadata.version` no JSON.
 
 O resultado é salvo em JSON. No Nagios, cada software com EOS em cada servidor tem seu próprio serviço, agrupado sob o host sintético **`EOS_DEFENDER`**. Uma coleta central atualiza o JSON; os serviços individuais só leem esse arquivo, sem repetir chamadas às APIs. A coluna Service identifica software e versão; `Status Information` identifica a máquina e informa prazo EOS, CVEs e atualizações recomendadas quando disponíveis.
 
@@ -117,25 +117,27 @@ Se o Defender não confirmar EOS, o plugin tenta identificar o produto/ciclo no 
 ## Onde fica cada arquivo (direto)
 
 **No servidor (tcesrvprmon01):**
-- Plugin: `/usr/lib/nagios/plugins/check_defender_servers.py`
+- Plugin: `/usr/lib/nagios/plugins/check_EOS_defender_servers.py`
 - Credenciais: `/opt/nagios/etc/defender.env`
 - JSON gerado: `/opt/nagios/end_of_support/dados/defender_servidores.json`
 - Pasta do JSON: `/opt/nagios/end_of_support/dados/`
-- Config base do check no Nagios: `/opt/nagios/etc/conf.d/defender_eos.cfg`
-- Config dos serviços individuais por software/servidor, gerada: `/opt/nagios/etc/conf.d/defender_machines.cfg`
-- Wrapper da coleta: `/usr/lib/nagios/plugins/check_defender_collect.sh`
+- Config base do check no Nagios: `/opt/nagios/etc/conf.d/check_EOS_defender.cfg`
+- Config dos serviços individuais por software/servidor, gerada: `/opt/nagios/etc/conf.d/check_EOS_defender_machines.cfg`
+- Wrapper da coleta: `/usr/lib/nagios/plugins/check_EOS_defender_collect.sh`
+- Event handler de acknowledge EOS: `/usr/lib/nagios/plugins/ack_EOS_problem.sh`
+- Command file externo do Nagios: `/opt/nagios/var/rw/nagios.cmd`
 - Config principal do Nagios: `/opt/nagios/etc/nagios.cfg`
 
 **No seu PC (origem):**
-- Projeto: `C:\Users\t203992\nagios-defender-plugin\`
-- Script principal: `C:\Users\t203992\nagios-defender-plugin\check_defender_servers.py`
+- Pasta local do projeto: `C:\Users\t203992\nagios-defender-plugin\`
+- Script principal: `C:\Users\t203992\nagios-defender-plugin\check_EOS_defender_servers.py`
 
 **No GitHub:**
 - Repositório: `https://github.com/t203992/EOS-Nagios-plugin`
 
 ## Repositório
 - GitHub: `https://github.com/t203992/EOS-Nagios-plugin`
-- Arquivo principal: `check_defender_servers.py`
+- Arquivo principal: `check_EOS_defender_servers.py`
 
 ## Pré-requisitos
 - Python 3.5+ (servidor validado com Python 3.5.3)
@@ -193,25 +195,37 @@ sudo chmod 664 /opt/nagios/end_of_support/dados/defender_servidores.json
 No PowerShell (máquina local):
 
 ```powershell
-scp "C:\Users\t203992\nagios-defender-plugin\check_defender_servers.py" t203992.adm@tcesrvprmon01:/tmp/check_defender_servers.py
-scp "C:\Users\t203992\nagios-defender-plugin\check_defender_collect.sh" t203992.adm@tcesrvprmon01:/tmp/check_defender_collect.sh
+scp "C:\Users\t203992\nagios-defender-plugin\check_EOS_defender_servers.py" t203992.adm@tcesrvprmon01:/tmp/check_EOS_defender_servers.py
+scp "C:\Users\t203992\nagios-defender-plugin\check_EOS_defender_collect.sh" t203992.adm@tcesrvprmon01:/tmp/check_EOS_defender_collect.sh
+scp "C:\Users\t203992\nagios-defender-plugin\ack_EOS_problem.sh" t203992.adm@tcesrvprmon01:/tmp/ack_EOS_problem.sh
 ```
 
 ### 2. Instalar no servidor
 ```bash
-sudo install -o root -g root -m 755 /tmp/check_defender_servers.py /usr/lib/nagios/plugins/check_defender_servers.py
-sudo install -o root -g root -m 755 /tmp/check_defender_collect.sh /usr/lib/nagios/plugins/check_defender_collect.sh
-python3 -m py_compile /usr/lib/nagios/plugins/check_defender_servers.py
+sudo install -o root -g root -m 755 /tmp/check_EOS_defender_servers.py /usr/lib/nagios/plugins/check_EOS_defender_servers.py
+sudo install -o root -g root -m 755 /tmp/check_EOS_defender_collect.sh /usr/lib/nagios/plugins/check_EOS_defender_collect.sh
+sudo install -o root -g root -m 755 /tmp/ack_EOS_problem.sh /usr/lib/nagios/plugins/ack_EOS_problem.sh
+sudo /usr/bin/python3 -m py_compile /usr/lib/nagios/plugins/check_EOS_defender_servers.py
 ```
+
+No Debian 9, não compile bytecode como usuário `nagios` dentro de `/usr/lib/nagios/plugins`, pois o diretório é somente leitura. Use o `sudo` acima; isso valida a sintaxe e cria bytecode com permissões administrativas.
+
+Antes de habilitar o handler, confirme que o Nagios pode escrever no command file:
+
+```bash
+sudo -u nagios test -w /opt/nagios/var/rw/nagios.cmd && echo "Nagios command file acessível" || echo "SEM ACESSO: pare e corrija permissões com o administrador"
+```
+
+Se o teste falhar, não altere permissões do pipe às cegas; solicite ajuste ao administrador do Nagios.
 
 ### Gerar serviços individuais a partir do JSON já coletado
 
 Depois da primeira coleta, gere um objeto `service` por software com EOS em cada servidor. **Revise o resultado antes de incluí-lo no Nagios**; o arquivo é um rascunho:
 
 ```bash
-sudo /usr/bin/python3 /usr/lib/nagios/plugins/check_defender_servers.py \
+sudo /usr/bin/python3 /usr/lib/nagios/plugins/check_EOS_defender_servers.py \
   -d /opt/nagios/end_of_support/dados \
-  --services-config-only /opt/nagios/etc/conf.d/defender_machines.cfg
+  --services-config-only /opt/nagios/etc/conf.d/check_EOS_defender_machines.cfg
 ```
 
 Depois de revisar e ajustar o rascunho, coloque os serviços em um arquivo `.cfg` carregado pelo Nagios. Confirme em `/opt/nagios/etc/nagios.cfg` que o arquivo/diretório está incluído. Valide antes de recarregar:
@@ -223,9 +237,11 @@ sudo systemctl reload nagios
 
 O rascunho define **um serviço por software por servidor**, sob `EOS_DEFENDER`; ele não cria hosts Nagios para cada servidor monitorado. A coluna Service contém o nome do software/versão e um ID curto para unicidade. `Status Information` mostra hostname e prazo EOS (“venceu há”/“vence em”), além da fonte; quando CRITICAL por CVE, também lista os CVEs. Não repete produto/versão nem criticidade. A criticidade fica na coluna Status, e os detalhes completos permanecem no JSON. Os macros do service passam hostname e ItemId automaticamente; o operador não precisa procurar/copiar IDs para checagens normais.
 
+Os serviços EOS gerados configuram `ack_EOS_problem` como event handler. Em uma transição para HARD WARNING/CRITICAL no host `EOS_DEFENDER`, o handler envia um acknowledge sticky para `/opt/nagios/var/rw/nagios.cmd`. Assim, saem de **Problems → Services (Unhandled)**, mas permanecem monitorados e visíveis em Services com seu estado real. Os problemas que já estavam HARD antes da instalação precisam de acknowledge inicial na interface; o event handler não é executado retroativamente. Verifique antes que o usuário Nagios pode escrever no command file; se não puder, não mude permissões sem o administrador. Com `notifications_enabled 0`, as notificações continuam desligadas.
+
 ### Configuração base do host e dos comandos
 
-`defender_eos.cfg` precisa definir os comandos `check_defender_collect` e `check_defender_item`, o host sintético `EOS_DEFENDER` e o serviço de coleta. Use o exemplo versionado `nagios-example-config.cfg` como base. O serviço de coleta é informativo e não deve gerar notificação EOS. O arquivo gerado contém objetos `service` com `host_name EOS_DEFENDER`, portanto defina esse host uma única vez na configuração ativa.
+`check_EOS_defender.cfg` precisa definir os comandos `check_EOS_defender_collect`, `check_EOS_defender_item` e `ack_EOS_problem`, o host sintético `EOS_DEFENDER` e o serviço de coleta. Use `nagios_EOS_example.cfg` como base. O serviço de coleta é informativo e não deve gerar notificação EOS. O arquivo `check_EOS_defender_machines.cfg` gerado contém objetos `service` com `host_name EOS_DEFENDER`, portanto defina esse host uma única vez na configuração ativa.
 
 ## Teste manual
 
@@ -233,7 +249,7 @@ O rascunho define **um serviço por software por servidor**, sob `EOS_DEFENDER`;
 ```bash
 sudo -u nagios /usr/bin/env bash -c '
   set -a; source /opt/nagios/etc/defender.env; set +a
-  /usr/bin/python3 /usr/lib/nagios/plugins/check_defender_servers.py -d /opt/nagios/end_of_support/dados -v
+  /usr/bin/python3 /usr/lib/nagios/plugins/check_EOS_defender_servers.py -d /opt/nagios/end_of_support/dados -v
 '
 echo "Exit code: $?"
 ```
@@ -242,7 +258,7 @@ echo "Exit code: $?"
 ```bash
 sudo -u nagios /usr/bin/env bash -c '
   set -a; source /opt/nagios/etc/defender.env; set +a
-  /usr/bin/python3 /usr/lib/nagios/plugins/check_defender_servers.py -d /opt/nagios/end_of_support/dados -v --skip-eol
+  /usr/bin/python3 /usr/lib/nagios/plugins/check_EOS_defender_servers.py -d /opt/nagios/end_of_support/dados -v --skip-eol
 '
 ```
 
@@ -254,17 +270,22 @@ sudo -u nagios /usr/bin/env bash -c '
 
 ## Configuração no Nagios
 
-Arquivo: `/opt/nagios/etc/conf.d/defender_eos.cfg`
+Arquivo: `/opt/nagios/etc/conf.d/check_EOS_defender.cfg`
 
 ```cfg
 define command {
-    command_name    check_defender_collect
-    command_line    /usr/lib/nagios/plugins/check_defender_collect.sh
+    command_name    check_EOS_defender_collect
+    command_line    /usr/lib/nagios/plugins/check_EOS_defender_collect.sh
 }
 
 define command {
-    command_name    check_defender_item
-    command_line    /usr/bin/python3 /usr/lib/nagios/plugins/check_defender_servers.py -d /opt/nagios/end_of_support/dados --check-item "$ARG1$" "$ARG2$"
+    command_name    check_EOS_defender_item
+    command_line    /usr/bin/python3 /usr/lib/nagios/plugins/check_EOS_defender_servers.py -d /opt/nagios/end_of_support/dados --check-item "$ARG1$" "$ARG2$"
+}
+
+define command {
+    command_name    ack_EOS_problem
+    command_line    /usr/lib/nagios/plugins/ack_EOS_problem.sh "$HOSTNAME$" "$SERVICEDESC$" "$SERVICESTATEID$" "$SERVICESTATETYPE$" "$SERVICEATTEMPT$"
 }
 
 define host {
@@ -280,21 +301,30 @@ define service {
     use                     generic-service
     host_name               EOS_DEFENDER
     service_description     Defender - Atualização do inventário EOS
-    check_command           check_defender_collect
+    check_command           check_EOS_defender_collect
     check_interval          360
     retry_interval          30
     max_check_attempts      3
     notifications_enabled   0
 }
 
-# O arquivo defender_machines.cfg gerado contém um serviço por produto e máquina.
+# O arquivo check_EOS_defender_machines.cfg contém um serviço por produto/servidor.
 # define service {
 #     use                     generic-service
 #     host_name               EOS_DEFENDER
 #     service_description     EOS - servidor - fabricante software versão
-#     check_command           check_defender_item!hostname!item-id
+#     check_command           check_EOS_defender_item!hostname!item-id
 # }
 ```
+
+Cada serviço EOS gerado deve incluir:
+
+```cfg
+    event_handler           ack_EOS_problem
+    event_handler_enabled   1
+```
+
+`event_handler_enabled 1` habilita o handler para as transições do serviço; não é necessário ativar obsessão/OCD de serviços para executar um event handler local.
 
 O serviço de coleta está agrupado sob `EOS_DEFENDER`; cada produto/servidor gera seu próprio serviço EOS individual sob esse host. O comando individual lê o item pelo hostname e pelo `ItemId` do JSON.
 
@@ -304,8 +334,12 @@ sudo /opt/nagios/bin/nagios -v /opt/nagios/etc/nagios.cfg
 sudo systemctl reload nagios
 ```
 
+Após carregar serviços recém-gerados com estados HARD WARNING/CRITICAL, reconheça uma vez os problemas existentes em `EOS_DEFENDER` pela interface. O event handler processa transições futuras, não é retroativo.
+
 ## JSON gerado
 Arquivo: `/opt/nagios/end_of_support/dados/defender_servidores.json`
+
+O campo `metadata.version` contém a versão temporal `AAAAMMDDHHMM` do plugin que gerou aquela coleta.
 
 Principais blocos:
 - `metadata`: informações da execução

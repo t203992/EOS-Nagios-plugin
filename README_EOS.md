@@ -1,14 +1,28 @@
-# Nagios Plugin - check_defender_servers
+# Nagios Plugin - check_EOS_defender_servers
 
-**Versão do plugin:** `202612151617` (`AAAAMMDDHHMM`, data/hora em que a versão foi escrita). O mesmo valor é gravado em `metadata.version` no JSON de cada coleta.
+**Versão do plugin:** `202612161418` (`AAAAMMDDHHMM`, data/hora em que a versão foi escrita). O mesmo valor é gravado em `metadata.version` no JSON de cada coleta.
 
-> Manual completo de instalação/operação no servidor: [MANUAL_SERVIDOR.md](MANUAL_SERVIDOR.md)
+Os serviços EOS gerados incluem o event handler `ack_EOS_problem` para reconhecer estados HARD WARNING/CRITICAL em transições sob `EOS_DEFENDER`. Isso os tira de `Services (Unhandled)` sem mudar o estado do check; problemas que já estavam HARD antes da instalação exigem acknowledge inicial pela interface. O usuário nagios precisa poder escrever no command file. Os serviços EOS mantêm notificações desligadas.
+
+> Manual completo de instalação/operação no servidor: [MANUAL_EOS_SERVIDOR.md](MANUAL_EOS_SERVIDOR.md)
 
 ### Checks individuais por servidor
 
-O fluxo recomendado faz uma coleta central e salva o JSON. Depois, gera um serviço Nagios por combinação de software com EOS e servidor, agrupado sob o host sintético `EOS_DEFENDER`. Assim, a lista do Nagios mostra cada produto individualmente. A coluna Service contém software/versão; o Status Information informa a máquina, situação e prazo EOS. A criticidade fica na coluna Status.
+O fluxo recomendado faz uma coleta central e salva o JSON. Depois, gera um serviço Nagios por combinação de software com EOS e servidor, agrupado sob o host sintético `EOS_DEFENDER`. A coluna Service identifica software/versão, Status mostra a criticidade e Status Information apresenta hostname e prazo EOS.
 
 Classificação padrão: CVE associado = CRITICAL; EOS vencido ou futuro em menos de 60 dias, sem CVE = WARNING; EOS futuro em 60 dias ou mais, sem CVE = OK. O `Status Information` individual começa com `VENCIDO - <hostname>` se o EOS passou; para EOS futuro em WARNING começa com `OK - <hostname>`. Para itens OK não prefixa `OK`. Em seguida mostra o prazo e a fonte. Quando houver CVEs e o check for CRITICAL, a lista de CVEs também aparece. Produto/versão ficam em Service. Cada check evita chamadas às APIs e consulta um único item do JSON. Checks individuais recebem hostname e ItemId por macros de serviço; o operador não precisa procurar/digitar IDs manualmente.
+
+## Arquivos do projeto (nomes com EOS)
+
+- `check_EOS_defender_servers.py`: coleta, enriquece, grava JSON e atende checks por item.
+- `check_EOS_defender_collect.sh`: carrega `/opt/nagios/etc/defender.env` e inicia a coleta central.
+- `ack_EOS_problem.sh`: reconhece WARNING/CRITICAL HARD sob `EOS_DEFENDER` para remover da lista Unhandled, mantendo os checks.
+- `nagios_EOS_example.cfg`: exemplo dos comandos, host sintético e serviços.
+- `MANUAL_EOS_SERVIDOR.md`: manual de instalação, operação e troubleshooting.
+- `README_EOS.md`: visão geral do projeto.
+- `requirements_EOS.txt`: dependência Python.
+- `check_EOS_defender_servers.ps1`: implementação PowerShell alternativa.
+- `.gitignore`: arquivo de regras reservado do Git (nome não renomeado).
 
 
 Plugin Nagios que consulta o **Microsoft Defender for Endpoint** via API Advanced Hunting para obter inventário de software, vulnerabilidades e dados de fim de suporte dos servidores, salvando tudo em JSON para visualização.
@@ -29,7 +43,7 @@ Plugin Nagios que consulta o **Microsoft Defender for Endpoint** via API Advance
 - **Defender (principal):** OAuth2 client credentials no Entra ID (`login.microsoftonline.com`) para obter token com scope `https://api.security.microsoft.com/.default`; depois `POST https://api.security.microsoft.com/api/advancedhunting/run` com a query KQL.
 - **endoflife.date (enriquecimento):** API pública sem autenticação (`GET /api/all.json` e `GET /api/{produto}.json`) para itens sem EOS no Defender.
 
-Detalhes completos: [MANUAL_SERVIDOR.md](MANUAL_SERVIDOR.md).
+Detalhes completos: [MANUAL_EOS_SERVIDOR.md](MANUAL_EOS_SERVIDOR.md).
 
 O inventário do Defender é usado como conjunto de candidatos. A inclusão final exige confirmação positiva de EOS pelo campo/status do Defender ou por data EOS/suporte do ciclo correspondente no endoflife.date. Inventariar um software, `eol=false`, `latest` ou link não basta para afirmar EOS; sem confirmação em nenhuma origem, o item fica fora do JSON de EOS e dos serviços.
 
@@ -58,17 +72,17 @@ python3 -m pip install requests==2.25.1
 
 ## Instalação
 
-Para operação no servidor, siga o [manual detalhado](MANUAL_SERVIDOR.md). O exemplo abaixo é legado e não substitui a configuração de coleta central + serviços individuais descrita no manual.
+Para operação no servidor, siga o [manual detalhado](MANUAL_EOS_SERVIDOR.md). O exemplo abaixo é legado e não substitui a configuração de coleta central + serviços individuais descrita no manual.
 
 ### 1. Copiar o plugin
 
 ```bash
 # Linux (Nagios)
-sudo cp check_defender_servers.py /usr/lib/nagios/plugins/
-sudo chmod +x /usr/lib/nagios/plugins/check_defender_servers.py
+sudo cp check_EOS_defender_servers.py /usr/lib/nagios/plugins/
+sudo chmod +x /usr/lib/nagios/plugins/check_EOS_defender_servers.py
 
 # Windows (NSClient++ / NCPA)
-copy check_defender_servers.ps1 C:\Program Files\NSClient++\scripts\
+copy check_EOS_defender_servers.ps1 C:\Program Files\NSClient++\scripts\
 ```
 
 ### 2. Configurar credenciais
@@ -91,8 +105,8 @@ Adicione ao `/etc/nagios/nagios.cfg` ou ao seu arquivo de configuração de coma
 ```cfg
 # Comando
 define command {
-    command_name    check_defender_servers
-    command_line    /usr/lib/nagios/plugins/check_defender_servers.py -d /var/lib/nagios/defender_json $ARG1$
+    command_name    check_EOS_defender_servers
+    command_line    /usr/lib/nagios/plugins/check_EOS_defender_servers.py -d /var/lib/nagios/defender_json $ARG1$
 }
 
 # Serviço
@@ -100,7 +114,7 @@ define service {
     use                     generic-service
     host_name               localhost
     service_description     Defender - Inventário de Servidores
-    check_command           check_defender_servers!
+    check_command           check_EOS_defender_servers!
     check_interval          360          # a cada 6 horas
     retry_interval          30
 }
@@ -122,8 +136,8 @@ O arquivo `defender_servidores.json` contém:
 ```json
 {
   "metadata": {
-    "plugin": "check_defender_servers",
-    "version": "202612151346",
+    "plugin": "check_EOS_defender_servers",
+    "version": "202612161404",
     "timestamp": "2026-11-25 16:30:00"
   },
   "summary": {
@@ -181,7 +195,7 @@ jq -r '.data[] | select(.CVEsAssociados != "") | "\(.Fabricante)/\(.Software): \
 
 ```bash
 # Teste direto
-python3 check_defender_servers.py \
+python3 check_EOS_defender_servers.py \
   -t "seu-tenant" \
   -c "seu-client" \
   -s "seu-secret" \
@@ -198,7 +212,7 @@ Se não usar Nagios diretamente, rode via cron:
 
 ```bash
 # /etc/cron.d/defender-check
-0 */6 * * * nagios /usr/lib/nagios/plugins/check_defender_servers.py -d /var/lib/nagios/defender_json 2>&1 | logger -t defender-check
+0 */6 * * * nagios /usr/lib/nagios/plugins/check_EOS_defender_servers.py -d /var/lib/nagios/defender_json 2>&1 | logger -t defender-check
 ```
 
 ## Licença

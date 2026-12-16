@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Nagios Plugin - check_defender_servers.py
-Plugin version: 202612151617 (YYYYMMDDHHMM; timestamp assigned on 2026-12-15 16:17)
+Nagios Plugin - check_EOS_defender_servers.py
+Plugin version: 202612161418 (YYYYMMDDHHMM; timestamp assigned on 2026-12-16 14:18)
 
 Conecta ao Microsoft Defender for Endpoint via API, executa query KQL
 para inventário de software em servidores com vulnerabilidades e dados
@@ -11,7 +11,7 @@ Quando o Defender não informa EOS, consulta https://endoflife.date/api para
 tentar enriquecer com dados de ciclo de vida/atualização.
 
 Uso:
-    check_defender_servers.py -d /var/lib/nagios/json -v
+    check_EOS_defender_servers.py -d /var/lib/nagios/json -v
 
 Requer:
     Python 3.5+ e requests (para Python 3.5, use requests 2.25.1)
@@ -1228,11 +1228,13 @@ def generate_services_from_json(path, json_path):
             "    use                     generic-service",
             "    host_name               EOS_DEFENDER",
             "    service_description     {0}".format(service_label),
-            "    check_command           check_defender_item!{0}!{1}".format(machine, item_id),
+            "    check_command           check_EOS_defender_item!{0}!{1}".format(machine, item_id),
             "    check_interval          360",
             "    retry_interval          30",
             "    max_check_attempts      3",
             "    notifications_enabled   0",
+            "    event_handler           ack_EOS_problem",
+            "    event_handler_enabled  1",
             "}",
             "",
         ])
@@ -1492,8 +1494,8 @@ def main():
     # Monta JSON
     output = {
         "metadata": {
-            "plugin": "check_defender_servers",
-            "version": "202612151617",
+            "plugin": "check_EOS_defender_servers",
+            "version": "202612161418",
             "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
             "timestamp_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": "Microsoft Defender for Endpoint - Advanced Hunting + endoflife.date",

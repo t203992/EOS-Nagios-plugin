@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    Nagios Plugin - Verifica servidores no Microsoft Defender for Endpoint
+    Nagios EOS Plugin - Verifica servidores no Microsoft Defender for Endpoint
 .DESCRIPTION
     Conecta na API do Microsoft Defender e executa query KQL para listar
     inventário de software, vulnerabilidades e data de fim de suporte.
@@ -17,7 +17,7 @@
 .PARAMETER Verbose
     Exibe mensagens detalhadas de debug.
 .EXAMPLE
-    .\check_defender_servers.ps1 -OutputDir C:\nagios\json -Verbose
+    .\check_EOS_defender_servers.ps1 -OutputDir C:\nagios\json -Verbose
 .NOTES
     Compatível com Nagios / Icinga / CheckMK.
     Requer: PowerShell 7+, módulo MSAL.PS.
@@ -220,7 +220,7 @@ $enrichedResults = foreach ($row in $results) {
 # ========== MONTAGEM DO JSON ==========
 $output = @{
     metadata = @{
-        plugin        = "check_defender_servers"
+        plugin        = "check_EOS_defender_servers"
         version       = "1.0.0"
         timestamp     = $now.ToString("yyyy-MM-dd HH:mm:ss")
         timestamp_utc = $now.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
