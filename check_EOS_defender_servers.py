@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Nagios Plugin - check_EOS_defender_servers.py
-Plugin version: 202612161632 (YYYYMMDDHHMM; timestamp assigned on 2026-12-16 16:32)
+Plugin version: 202612171726 (YYYYMMDDHHMM; timestamp assigned on 2026-12-17 17:26)
 
 Conecta ao Microsoft Defender for Endpoint via API, executa query KQL
 para inventário de software em servidores com vulnerabilidades e dados
@@ -23,6 +23,7 @@ Configuração (variáveis de ambiente):
 """
 
 import argparse
+import calendar
 import hashlib
 import json
 import os
@@ -54,8 +55,11 @@ EOL_TIMEOUT = 20
 # This Nagios Core 4.3 deployment reads up to about 4 KiB per plugin result.
 # Leave room for the summary and explicit truncation notice.
 NAGIOS_OUTPUT_MAX_BYTES = 3800
-DEFAULT_EOS_CRITICAL_DAYS = 0
-DEFAULT_EOS_WARNING_DAYS = 60
+# EOS age thresholds: six calendar months to WARNING, two calendar years to
+# CRITICAL. Day thresholds remain CLI-compatible fallbacks for legacy callers.
+# Calendar-month/year overdue policy: WARNING >= 6 months; CRITICAL >= 2 years.
+DEFAULT_EOS_WARNING_DAYS = 183
+DEFAULT_EOS_CRITICAL_DAYS = 730
 
 # Aliases simples para melhorar match com endoflife.date (slug)
 EOL_ALIASES = {
@@ -602,49 +606,84 @@ def choose_eol_cycle(cycles, installed_version):
             if version.startswith(cycle) or cycle.startswith(cand):
                 return item
 
-    # 3) se só existe um ciclo
-    if len(cycles) == 1 and isinstance(cycles[0], dict):
+    # Sem versão instalada, um produto com ciclo único ainda pode ser
+    # associado. Com versão informada e incompatível, não atribuir o ciclo
+    # único por suposição: isso esconde divergências do inventário.
+    if not version and len(cycles) == 1 and isinstance(cycles[0], dict):
         return cycles[0]
 
     return None
 
 
-def fetch_eol_product_cycles(session, slug, cache, verbose=False):
+def fetch_eol_product_cycles(session, slug, cache, verbose=False, diagnostics=None):
     """Busca ciclos de um produto no endoflife.date com cache."""
     if slug in cache:
+        if diagnostics is not None and cache[slug] is None:
+            diagnostics["reason"] = "product_api_unavailable_or_no_cycles"
         return cache[slug]
     url = "{0}/{1}.json".format(EOL_API_BASE, slug)
     try:
         resp = session.get(url, timeout=EOL_TIMEOUT)
         if resp.status_code != 200:
+            if diagnostics is not None:
+                diagnostics["reason"] = "product_api_http_error"
+                diagnostics["http_status"] = resp.status_code
             if verbose:
                 print("[DEBUG] endoflife.date {0} HTTP {1}".format(slug, resp.status_code))
             cache[slug] = None
             return None
         data = resp.json()
         cache[slug] = data if isinstance(data, list) else None
+        if diagnostics is not None and not isinstance(data, list):
+            diagnostics["reason"] = "product_api_invalid_response"
         return cache[slug]
     except Exception as exc:
+        if diagnostics is not None:
+            diagnostics["reason"] = "product_api_error"
+            diagnostics["error"] = str(exc)
         if verbose:
             print("[DEBUG] Falha endoflife.date {0}: {1}".format(slug, exc))
         cache[slug] = None
         return None
 
 
-def lookup_endoflife_info(session, product_index, product_cache, vendor, software, version, verbose=False):
+def lookup_endoflife_info(session, product_index, product_cache, vendor, software,
+                          version, verbose=False, diagnostics=None):
     """Tenta obter informações de EOS/atualização no endoflife.date."""
+    if diagnostics is not None:
+        diagnostics.clear()
+        diagnostics["reason"] = "product_not_found"
+    candidates = candidate_eol_slugs(vendor, software)
+    if diagnostics is not None:
+        diagnostics["candidatos"] = candidates
     slug = pick_eol_slug(vendor, software, product_index)
     if not slug:
         return None
+    if diagnostics is not None:
+        diagnostics["slug"] = slug
+        diagnostics["reason"] = "product_has_no_cycles"
 
-    cycles = fetch_eol_product_cycles(session, slug, product_cache, verbose=verbose)
+    cycles = fetch_eol_product_cycles(
+        session, slug, product_cache, verbose=verbose, diagnostics=diagnostics
+    )
     if not cycles:
+        if diagnostics is not None and diagnostics.get("reason") == "product_has_no_cycles":
+            diagnostics["reason"] = "product_has_no_cycles_or_api_unavailable"
         return None
+    if diagnostics is not None:
+        diagnostics["cycles"] = [
+            str(cycle.get("cycle")) for cycle in cycles
+            if isinstance(cycle, dict) and cycle.get("cycle") is not None
+        ]
+        diagnostics["reason"] = "version_cycle_not_found"
 
     cycle = choose_eol_cycle(cycles, version)
     if not cycle:
         # sem ciclo compatível, não inventa EOS
         return None
+    if diagnostics is not None:
+        diagnostics["cycle"] = cycle.get("cycle")
+        diagnostics["reason"] = "cycle_has_no_eos_date"
 
     eol_value = cycle.get("eol")
     support_value = cycle.get("support")
@@ -684,7 +723,13 @@ def lookup_endoflife_info(session, product_index, product_cache, vendor, softwar
     is_end_of_life = bool(eol_date) or eol_bool is True
     has_support_end = bool(support_date)
     if not (is_end_of_life or has_support_end):
+        if diagnostics is not None:
+            diagnostics["eol"] = eol_value
+            diagnostics["support"] = support_value
         return None
+
+    if diagnostics is not None:
+        diagnostics["reason"] = "eos_confirmed"
 
     return {
         "EOLProduct": slug,
@@ -700,72 +745,68 @@ def lookup_endoflife_info(session, product_index, product_cache, vendor, softwar
 
 def classify_severity(row, critical_days=DEFAULT_EOS_CRITICAL_DAYS,
                       warning_days=DEFAULT_EOS_WARNING_DAYS):
-    """
-    Classifica severidade:
-      - CRITICAL: produto com suporte expirado (DiasAposEOS > 0)
-      - WARNING: suporte não 'Supported' ou possui CVEs ou EOL sinalizado
-      - OK: demais
-    """
-    dias_ate = row.get("DiasAteEOS")
-    if is_eos_expired(row):
-        return "CRITICAL"
+    """Legacy helper; delegates to the EOS-only service severity."""
+    return classify_eos_severity(row, critical_days, warning_days)
 
-    if dias_ate is not None:
-        if dias_ate <= critical_days:
-            return "CRITICAL"
-        if dias_ate <= warning_days:
-            return "WARNING"
 
-    eos_status = row.get("EndOfSupportStatus")
-    if eos_status and str(eos_status).strip().lower() not in ("supported", "ok", ""):
-        return "WARNING"
+def eos_overdue_days(eos_date, now_utc=None):
+    """Dias completos de calendário decorridos depois da data EOS."""
+    eos_dt = parse_date_value(eos_date)
+    if eos_dt is None:
+        return None
+    now_utc = now_utc or datetime.now(timezone.utc)
+    if eos_dt > now_utc:
+        return 0
+    return (now_utc.date() - eos_dt.date()).days
 
-    cves = row.get("CVEsAssociados")
-    if cves:
-        return "WARNING"
 
-    return "OK"
+def eos_overdue_months(eos_date, now_utc=None):
+    """Meses completos de calendário decorridos depois do EOS."""
+    eos_dt = parse_date_value(eos_date)
+    if eos_dt is None:
+        return None
+    now_utc = now_utc or datetime.now(timezone.utc)
+    if eos_dt > now_utc:
+        return 0
+    months = (now_utc.year - eos_dt.year) * 12 + now_utc.month - eos_dt.month
+    if now_utc.day < eos_dt.day:
+        months -= 1
+    return max(0, months)
+
+
+def eos_overdue_duration(eos_date, now_utc=None):
+    """Elapsed whole calendar months, or residual days if under one month."""
+    eos_dt = parse_date_value(eos_date)
+    if eos_dt is None:
+        return None
+    now_utc = now_utc or datetime.now(timezone.utc)
+    months = eos_overdue_months(eos_dt, now_utc)
+    month_index = eos_dt.year * 12 + (eos_dt.month - 1) + months
+    year = month_index // 12
+    month = month_index % 12 + 1
+    day = min(eos_dt.day, calendar.monthrange(year, month)[1])
+    anniversary = eos_dt.replace(year=year, month=month, day=day)
+    days = max(0, (now_utc.date() - anniversary.date()).days)
+    return months, days if months == 0 else 0
 
 
 def classify_eos_severity(row, critical_days=DEFAULT_EOS_CRITICAL_DAYS,
                           warning_days=DEFAULT_EOS_WARNING_DAYS):
-    """CVE sempre é CRITICAL; EOS expirado/próximo é WARNING."""
-    cves = row.get("CVEsAssociados")
-    if isinstance(cves, list):
-        has_cves = any(str(cve).strip() for cve in cves)
-    else:
-        has_cves = bool(str(cves or "").strip())
-    if has_cves:
-        return "CRITICAL"
-
+    """Future EOS is OK; elapsed EOS >=6 calendar months WARNING, >=24 CRITICAL."""
     eos_date = parse_date_value(get_best_eos_date(row))
     if eos_date is not None:
-        if eos_date <= datetime.now(timezone.utc):
+        now_utc = datetime.now(timezone.utc)
+        if eos_date > now_utc:
+            return "OK"
+        overdue_months = eos_overdue_months(eos_date, now_utc)
+        if overdue_months >= 24:
+            return "CRITICAL"
+        if overdue_months >= 6:
             return "WARNING"
-        days_until = row.get("DiasAteEOS")
-        if days_until is None:
-            days_until = int((eos_date - datetime.now(timezone.utc)).total_seconds() // 86400)
-        if 0 < days_until < warning_days:
-            return "WARNING"
+        # EOS venceu, mas ainda não atingiu a janela de aviso de seis meses.
         return "OK"
 
-    if row.get("EOLEndOfLife") is True or row.get("EOLSupportEnd") is False:
-        return "WARNING"
-
-    # Status EOS explícito ou booleanos EOL sem data confirmam EOS, mas não
-    # elevam o item a CRITICAL: sem CVE, fim de suporte é WARNING.
-    status = str(row.get("EndOfSupportStatus") or "").strip().lower()
-    if status in (
-        "eos", "eos version", "end of support", "end-of-support", "unsupported",
-        "out of support", "end of life", "eol",
-    ) or row.get("EOLEndOfLife") is True or row.get("EOLSupportEnd") is False:
-        return "WARNING"
-
-    days_until = row.get("DiasAteEOS")
-    if days_until is not None:
-        if 0 <= days_until < warning_days:
-            return "WARNING"
-        return "OK"
+    # Without a parseable EOS date, age-based EOS state is not measurable.
     return "OK"
 
 
@@ -857,42 +898,35 @@ def split_cve_values(value):
 
 
 def aggregate_product_rows(rows):
-    """Aggregates same product/version across machines into one Nagios item."""
+    """Aggregate one installed product/version across all affected machines."""
     unique_machines = sorted(set([
         (row.get("Maquinas") or "").strip()
         for row in rows if (row.get("Maquinas") or "").strip()
     ]), key=lambda value: value.lower())
     cves = set()
     sources = set()
-    eos_dates = set()
+    eos_by_machine = {}
     for row in rows:
         cves.update(split_cve_values(row.get("CVEsAssociados")))
-        for date_field in ("EndOfSupportDate", "EOLSupportEnd", "EOLEndOfLife"):
-            parsed_date = parse_date_value(row.get(date_field))
-            if parsed_date is not None:
-                eos_dates.add(parsed_date.strftime("%Y-%m-%d"))
         row_sources = row.get("FontesEOS") or row.get("FonteEOS")
         if isinstance(row_sources, (list, tuple, set)):
             sources.update([str(value) for value in row_sources if value])
         elif row_sources:
             sources.add(str(row_sources))
 
-    severities = [
-        row.get("SeveridadeEOS") or classify_eos_severity(row)
-        for row in rows
+        machine = (row.get("Maquinas") or "").strip()
+        eos_by_machine[machine] = {
+            "Maquina": machine,
+            "EOSDate": get_best_eos_date(row),
+            "SeveridadeEOS": classify_eos_severity(row),
+            "FonteEOS": row.get("FonteEOS") or "não informada",
+        }
+
+    eos_severities = [
+        details["SeveridadeEOS"] for details in eos_by_machine.values()
     ]
     severity_order = {"CRITICAL": 0, "WARNING": 1, "OK": 2}
-    if "CRITICAL" in severities:
-        severity = "CRITICAL"
-    else:
-        # CVE crítico prevalece sempre. Sem CRITICAL, EOS vencido/curto é
-        # WARNING; se alguma máquina continua suportada/fora da janela, o
-        # agregado não deve alertar apenas por outra máquina já vencida.
-        warning_rows = [
-            row for row in rows
-            if (row.get("SeveridadeEOS") or classify_eos_severity(row)) == "WARNING"
-        ]
-        severity = "WARNING" if warning_rows else "OK"
+    severity = min(eos_severities, key=lambda value: severity_order.get(value, 3))
     # Aggregate the same product/version across hosts. For EOS timing, if any
     # installation is already expired report the most recently expired date;
     # otherwise report the nearest future EOS date.
@@ -914,10 +948,13 @@ def aggregate_product_rows(rows):
 
     item = dict(representative)
     item["Maquinas"] = unique_machines
+    item["EOSPorMaquina"] = [
+        eos_by_machine[host] for host in unique_machines if host in eos_by_machine
+    ]
     item["CVEsAssociados"] = ", ".join(sorted(cves))
     item["CVEsCount"] = len(cves)
-    item["EOSDates"] = sorted(eos_dates)
     item["FontesEOS"] = sorted(sources)
+    item["FonteEOS"] = representative.get("FonteEOS") or "não informada"
     item["SeveridadeEOS"] = severity
     item["ProductGroupId"] = make_product_group_id(item)
     return item
@@ -938,17 +975,8 @@ def build_nagios_perfdata(summary):
 
 
 def format_eos_for_server(item):
-    """Formata estado EOS com prazo futuro ou tempo vencido."""
-    eos_date = get_best_eos_date(item)
-    if eos_date is None or isinstance(eos_date, bool):
-        return item.get("EndOfSupportStatus") or "EOS confirmado; data não informada"
-    days_past = item.get("DiasAposEOS") or 0
-    days_until = item.get("DiasAteEOS") or 0
-    if days_past > 0:
-        return "venceu há {0} ({1})".format(format_months_days(days_past), eos_date)
-    if days_until > 0:
-        return "vence em {0} ({1})".format(format_months_days(days_until), eos_date)
-    return "venceu hoje ({0})".format(eos_date)
+    """Formata EOS sem data literal, conforme o formato dos serviços EOS."""
+    return format_aggregate_eos(item)
 
 
 def format_months_days(days):
@@ -993,42 +1021,72 @@ def format_machine_item(item):
     return " | ".join(parts)
 
 
+def format_aggregate_eos(item):
+    """Format one representative EOS duration for an aggregate service."""
+    eos_date = get_best_eos_date(item)
+    parsed = parse_date_value(eos_date)
+    if parsed is None:
+        return "EOS confirmado; data não informada"
+    now_utc = datetime.now(timezone.utc)
+    if parsed > now_utc:
+        return "EOS vence em {0}".format(
+            format_remaining_calendar_duration(parsed, now_utc)
+        )
+    duration = eos_overdue_duration(parsed, now_utc)
+    if duration is None:
+        return "EOS venceu"
+    months, days = duration
+    if months >= 1:
+        duration_text = "{0} {1}".format(
+            months, "mês" if months == 1 else "meses"
+        )
+    else:
+        duration_text = "{0} {1}".format(days, "dia" if days == 1 else "dias")
+    return "EOS venceu há {0}".format(duration_text)
+
+
 def format_machine_eos_line(item, machine_name=None):
-    """Status Information agrega máquinas, situação EOS e contagem de CVEs."""
-    severity = item.get("SeveridadeEOS") or classify_eos_severity(item)
-    if is_eos_expired(item):
-        prefix = "VENCIDO"
-    elif severity == "WARNING":
-        prefix = "OK"
-    else:
-        prefix = None
-    eos_detail = format_eos_for_server(item)
-    source = item.get("FontesEOS") or item.get("FonteEOS")
-    if source:
-        if isinstance(source, (list, tuple, set)):
-            source = ", ".join(sorted(set([str(value) for value in source if value])))
-        eos_detail = "{0} - fonte={1}".format(eos_detail, source)
-    cves = item.get("CVEsAssociados")
-    if severity == "CRITICAL" and cves:
-        cve_count = item.get("CVEsCount")
-        if cve_count is None:
-            cve_count = len(split_cve_values(cves))
-        if cve_count:
-            eos_detail = "{0} - CVEs ({1})".format(eos_detail, cve_count)
-    parts = []
-    if prefix:
-        parts.append(prefix)
+    """List affected hosts once, then one EOS duration and source."""
+    machines = item.get("Maquinas") or []
+    if isinstance(machines, str):
+        machines = [machines]
     if machine_name:
-        parts.append(machine_name)
-    else:
-        machines = item.get("Maquinas") or []
-        if isinstance(machines, str):
-            machines = [machines]
-        machines = sorted(set([str(host).strip() for host in machines if str(host).strip()]), key=lambda value: value.lower())
-        if machines:
-            parts.append(", ".join(machines))
-    parts.append(eos_detail)
-    return " - ".join(parts)
+        target = machine_name.strip().lower().rstrip(".")
+        machines = [
+            host for host in machines
+            if str(host).strip().lower().rstrip(".") == target
+        ]
+    machines = sorted(set([
+        str(host).strip() for host in machines if str(host).strip()
+    ]), key=lambda value: value.lower())
+    source = item.get("FonteEOS") or "não informada"
+    return "máquinas: {0} - {1} - fonte: {2}".format(
+        ", ".join(machines) if machines else "não informadas",
+        format_aggregate_eos(item), source
+    )
+
+
+def add_calendar_months(value, months):
+    """Add whole calendar months, clamping the day to the target month."""
+    month_index = value.year * 12 + value.month - 1 + months
+    year = month_index // 12
+    month = month_index % 12 + 1
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return value.replace(year=year, month=month, day=day)
+
+
+def format_remaining_calendar_duration(target, now_utc=None):
+    """Format future EOS using months only, or days when under one month."""
+    now_utc = now_utc or datetime.now(timezone.utc)
+    months = max(0, (target.year - now_utc.year) * 12 + target.month - now_utc.month)
+    anniversary = add_calendar_months(now_utc, months)
+    if anniversary > target:
+        months = max(0, months - 1)
+        anniversary = add_calendar_months(now_utc, months)
+    days = max(0, (target.date() - anniversary.date()).days)
+    if months >= 1:
+        return "{0} {1}".format(months, "mês" if months == 1 else "meses")
+    return "{0} {1}".format(days, "dia" if days == 1 else "dias")
 
 
 def group_details_by_machine(items):
@@ -1273,7 +1331,7 @@ def generate_services_from_json(path, json_path):
 
     lines = [
         "# Um serviço Nagios por fabricante/software/versão, agregado entre servidores.",
-        "# Status Information lista máquinas e a contagem de CVEs distintos.",
+        "# Status Information lista máquinas uma vez, prazo EOS agregado e fonte.",
         "# Agrupados no host EOS_DEFENDER; revise antes de incluir no Nagios.",
         "",
     ]
@@ -1355,11 +1413,11 @@ def main():
     )
     parser.add_argument(
         "--critical-days", type=int, default=DEFAULT_EOS_CRITICAL_DAYS,
-        help="Dias até EOS para marcar CRITICAL (padrão: 30)",
+        help="Fallback de dias para EOS sem data de calendário (padrão: 730)",
     )
     parser.add_argument(
         "--warning-days", type=int, default=DEFAULT_EOS_WARNING_DAYS,
-        help="Dias restantes estritamente abaixo dos quais EOS é WARNING (padrão: 60)",
+        help="Fallback de dias para EOS sem data de calendário (padrão: 183)",
     )
     parser.add_argument(
         "--check-machine", metavar="HOSTNAME",
@@ -1448,6 +1506,7 @@ def main():
     enriched = []
     critical_items = []
     warning_items = []
+    eol_unmatched_products = {}
     accepted_defender_eos = 0
     accepted_endoflife_eos = 0
     critical_count = 0
@@ -1481,6 +1540,7 @@ def main():
         item["FonteEOS"] = "Defender" if defender_has_eos else None
 
         eol_info = None
+        eol_diagnostics = None
         if not defender_has_eos and not args.skip_eol and eol_product_index:
             lookup_key = (
                 normalize_text(item.get("Fabricante")),
@@ -1488,8 +1548,9 @@ def main():
                 str(item.get("VersaoInstalada") or "").strip().lower(),
             )
             if lookup_key in eol_lookup_cache:
-                eol_info = eol_lookup_cache[lookup_key]
+                eol_info, eol_diagnostics = eol_lookup_cache[lookup_key]
             else:
+                eol_diagnostics = {}
                 eol_info = lookup_endoflife_info(
                     eol_session,
                     eol_product_index,
@@ -1498,8 +1559,9 @@ def main():
                     item.get("Software"),
                     item.get("VersaoInstalada"),
                     verbose=verbose,
+                    diagnostics=eol_diagnostics,
                 )
-                eol_lookup_cache[lookup_key] = eol_info
+                eol_lookup_cache[lookup_key] = (eol_info, eol_diagnostics)
 
         if eol_info:
                 item.update(eol_info)
@@ -1524,6 +1586,38 @@ def main():
         has_eol_confirmation = defender_has_eos or eol_info is not None
         if not has_eol_confirmation:
             descartados_sem_eos += 1
+            if defender_has_eos:
+                continue
+
+            if args.skip_eol:
+                eol_diagnostics = {"reason": "enrichment_disabled", "candidatos": []}
+            elif not eol_product_index:
+                eol_diagnostics = {"reason": "catalog_unavailable_or_empty", "candidatos": []}
+            eol_diagnostics = eol_diagnostics or {"reason": "unknown", "candidatos": []}
+            diagnostic_key = (
+                eol_diagnostics.get("reason", "unknown"),
+                eol_diagnostics.get("slug") or "",
+                eol_diagnostics.get("cycle") or "",
+                normalize_text(item.get("Fabricante")),
+                normalize_text(item.get("Software")),
+                str(item.get("VersaoInstalada") or "").strip().lower(),
+            )
+            entry = eol_unmatched_products.setdefault(diagnostic_key, {
+                "motivo": diagnostic_key[0],
+                "slug": diagnostic_key[1] or None,
+                "ciclo": diagnostic_key[2] or None,
+                "Fabricante": item.get("Fabricante") or "",
+                "Software": item.get("Software") or "",
+                "VersaoInstalada": item.get("VersaoInstalada") or "",
+                "Maquinas": [],
+                "candidatos_slug": eol_diagnostics.get("candidatos", []),
+                "ciclos_disponiveis": eol_diagnostics.get("cycles", []),
+                "eol": eol_diagnostics.get("eol"),
+                "support": eol_diagnostics.get("support"),
+            })
+            machine = (item.get("Maquinas") or "").strip()
+            if machine and machine not in entry["Maquinas"]:
+                entry["Maquinas"].append(machine)
             continue
 
         if defender_has_eos:
@@ -1567,14 +1661,14 @@ def main():
     output = {
         "metadata": {
             "plugin": "check_EOS_defender_servers",
-            "version": "202612161632",
+            "version": "202612171726",
             "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
             "timestamp_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": "Microsoft Defender for Endpoint - Advanced Hunting + endoflife.date",
             "query": "DeviceTvmSoftwareInventory + DeviceTvmSoftwareVulnerabilities (Servidores)",
             "eol_enrichment": not args.skip_eol,
             "eos_filter_policy": "Somente EOS confirmado pelo Defender ou endoflife.date",
-            "nagios_grouping": "Fabricante + software + versão instalada; servidores agregados; CVEs únicos",
+            "nagios_grouping": "Fabricante + software + versão instalada; servidores agregados",
             "servers_seen": servers_seen,
         },
         "summary": {
@@ -1589,6 +1683,10 @@ def main():
             "descartados_sem_eos": descartados_sem_eos,
             "confirmados_defender_eos": accepted_defender_eos,
             "confirmados_endoflife_eos": accepted_endoflife_eos,
+            "itens_diagnosticados_endoflife": sum(
+                len(entry["Maquinas"]) or 1
+                for entry in eol_unmatched_products.values()
+            ),
             "servidores_com_eos": len(set(
                 (item.get("Maquinas") or "").strip()
                 for item in enriched if (item.get("Maquinas") or "").strip()
@@ -1623,6 +1721,16 @@ def main():
         "data": enriched,
     }
 
+    if eol_unmatched_products:
+        output["summary"]["produtos_sem_match_eol"] = sorted(
+            eol_unmatched_products.values(),
+            key=lambda entry: (
+                entry["motivo"], entry["Software"].lower(),
+                entry["Fabricante"].lower(),
+                entry["VersaoInstalada"].lower(),
+            ),
+        )
+
     product_groups = {}
     for row in enriched:
         product_groups.setdefault(make_product_group_id(row), []).append(row)
@@ -1640,11 +1748,18 @@ def main():
     if args.collect_only:
         print(
             "DEFENDER OK - Coleta concluída; servidores={0}; linhas={1}; "
-            "itens_com_eos={2}; grupos_produto_versao={3}; JSON={4}".format(
+            "itens_com_eos={2}; sem_confirmacao_eol={3}; "
+            "grupos_produto_versao={4}; JSON={5}".format(
                 len(servers_seen), len(results), len(enriched),
+                output["summary"]["itens_diagnosticados_endoflife"],
                 output["summary"]["grupos_produto_versao"], json_path
             )
         )
+        if verbose and eol_unmatched_products:
+            print("[DEBUG] Itens sem confirmação EOS por motivo: {0}".format(
+                json.dumps(output["summary"]["produtos_sem_match_eol"],
+                           ensure_ascii=False, sort_keys=True)
+            ))
         sys.exit(STATE_OK)
 
     # Performance data

@@ -1,6 +1,6 @@
 # Nagios Plugin - check_EOS_defender_servers
 
-**Versão do plugin:** `202612161632` (`AAAAMMDDHHMM`, data/hora em que a versão foi escrita). O mesmo valor é gravado em `metadata.version` no JSON de cada coleta.
+**Versão do plugin:** `202612171726` (`AAAAMMDDHHMM`, data/hora em que a versão foi escrita). O mesmo valor é gravado em `metadata.version` no JSON de cada coleta.
 
 Os serviços EOS gerados incluem o event handler `ack_EOS_problem` para reconhecer estados HARD WARNING/CRITICAL em transições sob `EOS_DEFENDER`. Isso os tira de `Services (Unhandled)` sem mudar o estado do check; problemas que já estavam HARD antes da instalação exigem acknowledge inicial pela interface. O usuário nagios precisa poder escrever no command file. Os serviços EOS mantêm notificações desligadas.
 
@@ -8,9 +8,9 @@ Os serviços EOS gerados incluem o event handler `ack_EOS_problem` para reconhec
 
 ### Checks individuais por servidor
 
-O fluxo recomendado faz uma coleta central e salva o JSON. Depois, agrupa por fabricante/software/versão e gera um único serviço Nagios por produto/versão, agregando as máquinas correspondentes sob `EOS_DEFENDER`. Status Information lista as máquinas, o prazo EOS representativo e a quantidade de CVEs distintos; não enumera CVE IDs. Os registros detalhados por servidor permanecem no JSON. Instale esta versão do plugin e execute uma nova coleta antes de gerar a configuração agrupada.
+O fluxo recomendado faz uma coleta central e salva o JSON. Depois, agrupa por fabricante/software/versão e gera um serviço Nagios por grupo de produto/versão sob `EOS_DEFENDER`. Status Information lista todos os hostnames uma vez e, ao final, uma única duração EOS e a fonte (`Defender` ou `endoflife.date`), sem repetir a data literal. Para EOS futuro ou vencido há pelo menos um mês, mostra apenas meses completos; abaixo de um mês, mostra somente dias. O estado Nagios para EOS é: futuro ou vencido há menos de 6 meses = OK; vencido há 6 meses a menos de 2 anos = WARNING; vencido há 2 anos ou mais = CRITICAL. CVEs não afetam este estado EOS e ficam apenas no JSON. Instale esta versão do plugin e execute nova coleta antes de gerar a configuração agrupada.
 
-Classificação padrão agregada: CVE associado em qualquer servidor = CRITICAL; EOS vencido ou futuro em menos de 60 dias, sem CVE = WARNING; EOS futuro em 60 dias ou mais, sem CVE = OK. Cada check lê um grupo de fabricante/software/versão no JSON, sem repetir consultas às APIs. O JSON mantém os registros individuais e todos os CVEs por servidor.
+CVEs, versão, fabricante e recomendações ficam no JSON ou na identificação do Service, não em Status Information; a fonte EOS é exibida uma vez ao final de Status Information.
 
 ## Arquivos do projeto (nomes com EOS)
 
@@ -24,7 +24,6 @@ Classificação padrão agregada: CVE associado em qualquer servidor = CRITICAL;
 - `check_EOS_defender_servers.ps1`: implementação PowerShell alternativa.
 - `.gitignore`: arquivo de regras reservado do Git (nome não renomeado).
 
-
 Plugin Nagios que consulta o **Microsoft Defender for Endpoint** via API Advanced Hunting para obter inventário de software, vulnerabilidades e dados de fim de suporte dos servidores, salvando tudo em JSON para visualização.
 
 ## Funcionalidades
@@ -33,7 +32,7 @@ Plugin Nagios que consulta o **Microsoft Defender for Endpoint** via API Advance
 - ✅ Relaciona com **DeviceTvmSoftwareVulnerabilities** por CVE
 - ✅ Enriquece com dados de EOS/atualização do **endoflife.date** quando o Defender não informa EOS
 - ✅ Mantém no JSON apenas itens com EOS no Defender ou no endoflife.date
-- ✅ Classifica severidades: **CRITICAL** (suporte expirado), **WARNING** (CVE/sem suporte), **OK**
+- ✅ Classifica o status EOS por duração: **OK** antes de seis meses vencido, **WARNING** de seis meses a menos de dois anos, **CRITICAL** após dois anos
 - ✅ Gera **JSON estruturado** (`defender_servidores.json`) para dashboards/Nagios
 - ✅ Performance data para gráficos (PNP4Nagios, Grafana, etc.)
 - ✅ Versões em **PowerShell** e **Python**
@@ -46,6 +45,8 @@ Plugin Nagios que consulta o **Microsoft Defender for Endpoint** via API Advance
 Detalhes completos: [MANUAL_EOS_SERVIDOR.md](MANUAL_EOS_SERVIDOR.md).
 
 O inventário do Defender é usado como conjunto de candidatos. A inclusão final exige confirmação positiva de EOS pelo campo/status do Defender ou por data EOS/suporte do ciclo correspondente no endoflife.date. Inventariar um software, `eol=false`, `latest` ou link não basta para afirmar EOS; sem confirmação em nenhuma origem, o item fica fora do JSON de EOS e dos serviços.
+
+Itens descartados ficam listados em `summary.produtos_sem_match_eol`, agrupados por fabricante/software/versão, com motivo (`product_not_found`, `version_cycle_not_found`, ciclo sem data EOS, API indisponível ou enriquecimento desativado), candidatos de slug, ciclos disponíveis e máquinas. O campo só é incluído quando houver itens para mostrar; quando não houver, ele é omitido. Isso permite separar nomes que precisam de alias daqueles sem ciclo/EOS publicado. Se o inventário informar versão, o plugin não força um ciclo único incompatível. Consulte essa informação após uma coleta; use `--verbose` para exibi-la também no log.
 
 ## Requisitos
 
@@ -137,7 +138,7 @@ O arquivo `defender_servidores.json` contém:
 {
   "metadata": {
     "plugin": "check_EOS_defender_servers",
-    "version": "202612161632",
+    "version": "202612171726",
     "timestamp": "2026-11-25 16:30:00"
   },
   "summary": {
