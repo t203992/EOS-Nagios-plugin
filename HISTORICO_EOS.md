@@ -2,7 +2,7 @@
 
 Este arquivo registra decisões e estado conhecido para que a manutenção do plugin possa ser retomada em uma sessão futura. **Não inserir segredos, tokens, senhas ou conteúdo de `defender.env` neste arquivo.**
 
-Última atualização deste histórico: 2026-12-17.
+Última atualização deste histórico: 2026-12-18.
 
 ## Objetivo do projeto
 
@@ -13,9 +13,12 @@ Plugin Nagios que coleta inventário de software do grupo `Servidores` no Micros
 - O serviço EOS é agregado por **fabricante + software + versão instalada**; máquinas com a mesma combinação compartilham um serviço.
 - O JSON preserva registros por máquina e CVEs detalhados. CVEs **não alteram** a severidade do check EOS e não aparecem em `Status Information`.
 - `Status Information` enumera cada hostname do grupo uma vez, seguido por uma única duração EOS representativa e uma fonte (`Defender` ou `endoflife.date`), uma vez.
+- Formato textual de `Status Information`: `MÁQs: ... / EOS: venceu há ... / FONTE: ...` (ou `EOS: vence em ...`). Não repetir EOS no valor. Rótulos em maiúsculas são destaque textual, não negrito Markdown/HTML; evitar `|`, reservado para performance data.
+- A descrição `Service` exibe fabricante/software/versão sem o sufixo `[xxxxxxxx]` do identificador de grupo. Se descrições ficarem duplicadas, a geração da configuração para com diagnóstico em vez de criar serviços duplicados.
 - Não incluir a data EOS literal entre parênteses na mensagem agregada.
 - Prazo futuro: meses completos apenas; quando faltar menos de um mês, exibir somente dias. Prazo vencido: meses completos apenas; se ainda não completou um mês, exibir somente dias.
 - Política de estado EOS por meses de calendário: futuro ou vencido há menos de 6 meses = `OK`; vencido de 6 meses até menos de 24 meses = `WARNING`; vencido há 24 meses ou mais = `CRITICAL`.
+- A documentação do README e do manual inclui tabela dos estados `OK`/`WARNING`/`CRITICAL`/`UNKNOWN`, com códigos de saída e critérios EOS.
 - Se o ciclo de suporte não puder ser confirmado pelo Defender nem pelo `endoflife.date`, o item não entra nos serviços EOS. Diagnósticos ficam em `summary.produtos_sem_match_eol` somente quando houver dados; se vazio, a chave é omitida.
 - Se o inventário tem versão informada incompatível, não atribuir automaticamente um ciclo único do `endoflife.date`.
 - Configuração gerada é rascunho e precisa ser revisada e validada com `nagios -v` antes do reload.
@@ -43,10 +46,11 @@ Remoto: `https://github.com/t203992/EOS-Nagios-plugin`, branch `main`.
 
 ## Estado do GitHub conhecido
 
-- Commit `f991123` (`Refine EOS status output and documentation`) foi enviado à branch `main`.
-- Esse commit contém o plugin versão `202612171726`, a consolidação da saída EOS e as mudanças de diagnóstico/documentação anteriores.
-- Depois desse commit foram pedidas novas mudanças de formato: EOS futuro/vencido deve mostrar **meses apenas** a partir de um mês completo, e **dias apenas** abaixo de um mês. A implementação local e o README/manual foram atualizados e testados após `f991123`, mas **ainda não foram commitados nem enviados ao GitHub**.
-- O próximo agente deve revisar `git status`, validar a sintaxe e os testes, atualizar/confirmar a versão temporal se necessário, então commitar e enviar os arquivos pendentes.
+- Commits `f991123` (`Refine EOS status output and documentation`) e `e5702bb` (`Add EOS task continuity history`) foram enviados à branch `main`.
+- O último commit conhecido no GitHub antes das alterações atuais é `e5702bb`.
+- Alterações locais posteriores ainda não commitadas: tabela de severidades EOS documentada; formato `MÁQs: ... / EOS: ... / FONTE: ...`; compactação de sufixo DNS comum em listas longas de máquinas; remoção do sufixo `[xxxxxxxx]` de Service, com detecção e erro em caso de descrição duplicada.
+- A versão local do plugin/documentação foi atualizada para `202612181613`. O teste de sintaxe Python 3.5, saída agregada e geração de um serviço sem sufixo passaram. As alterações atuais **ainda não foram commitadas nem enviadas ao GitHub ou instaladas no servidor**.
+- Antes de publicar, executar `git status`, `git diff --check`, validar os cenários de colisão de descrição e então commitar/enviar as mudanças pendentes.
 
 ## Estado do servidor conhecido
 

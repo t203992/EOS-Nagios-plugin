@@ -1,6 +1,6 @@
 # Nagios Plugin - check_EOS_defender_servers
 
-**Versão do plugin:** `202612171726` (`AAAAMMDDHHMM`, data/hora em que a versão foi escrita). O mesmo valor é gravado em `metadata.version` no JSON de cada coleta.
+**Versão do plugin:** `202612181613` (`AAAAMMDDHHMM`, data/hora em que a versão foi escrita). O mesmo valor é gravado em `metadata.version` no JSON de cada coleta.
 
 Os serviços EOS gerados incluem o event handler `ack_EOS_problem` para reconhecer estados HARD WARNING/CRITICAL em transições sob `EOS_DEFENDER`. Isso os tira de `Services (Unhandled)` sem mudar o estado do check; problemas que já estavam HARD antes da instalação exigem acknowledge inicial pela interface. O usuário nagios precisa poder escrever no command file. Os serviços EOS mantêm notificações desligadas.
 
@@ -8,9 +8,22 @@ Os serviços EOS gerados incluem o event handler `ack_EOS_problem` para reconhec
 
 ### Checks individuais por servidor
 
-O fluxo recomendado faz uma coleta central e salva o JSON. Depois, agrupa por fabricante/software/versão e gera um serviço Nagios por grupo de produto/versão sob `EOS_DEFENDER`. Status Information lista todos os hostnames uma vez e, ao final, uma única duração EOS e a fonte (`Defender` ou `endoflife.date`), sem repetir a data literal. Para EOS futuro ou vencido há pelo menos um mês, mostra apenas meses completos; abaixo de um mês, mostra somente dias. O estado Nagios para EOS é: futuro ou vencido há menos de 6 meses = OK; vencido há 6 meses a menos de 2 anos = WARNING; vencido há 2 anos ou mais = CRITICAL. CVEs não afetam este estado EOS e ficam apenas no JSON. Instale esta versão do plugin e execute nova coleta antes de gerar a configuração agrupada.
+O fluxo recomendado faz uma coleta central e salva o JSON. Depois, agrupa por fabricante/software/versão e gera um serviço Nagios por grupo de produto/versão sob `EOS_DEFENDER`. Status Information usa o formato `MÁQs: ... / EOS: vence em ... / FONTE: ...` ou `MÁQs: ... / EOS: venceu há ... / FONTE: ...`; os rótulos em maiúsculas são destaque textual e não repetem a palavra EOS no valor. Não use `|`, reservado pelo Nagios para separar performance data. Lista todos os hostnames uma vez e apresenta duração e fonte uma única vez, sem repetir a data literal. Nagios Core mostra texto simples, portanto não interpreta negrito Markdown/HTML. Para EOS futuro ou vencido há pelo menos um mês, mostra apenas meses completos; abaixo de um mês, mostra somente dias.
 
-CVEs, versão, fabricante e recomendações ficam no JSON ou na identificação do Service, não em Status Information; a fonte EOS é exibida uma vez ao final de Status Information.
+#### Tabela de estados EOS
+
+Os limites são meses de calendário completos. EOS futuro não gera alerta antecipado, e CVEs não alteram o estado deste check EOS.
+
+| Estado Nagios | Código | Critério EOS |
+| --- | ---: | --- |
+| **OK** | 0 | EOS futuro ou vencido há menos de 6 meses |
+| **WARNING** | 1 | EOS vencido há 6 meses ou mais, mas há menos de 24 meses |
+| **CRITICAL** | 2 | EOS vencido há 24 meses ou mais (2 anos completos) |
+| **UNKNOWN** | 3 | Não foi possível determinar o estado, por exemplo servidor não encontrado ou JSON ausente/desatualizado |
+
+Serviços agregados usam o pior estado EOS entre as máquinas do grupo. CVEs permanecem nos dados JSON, mas não elevam a severidade EOS. Instale esta versão do plugin e execute nova coleta antes de gerar a configuração agrupada.
+
+CVEs, versão, fabricante e recomendações ficam no JSON ou na identificação do Service, não em Status Information; a fonte EOS é exibida uma vez ao final de Status Information. O campo Service contém somente fabricante/software/versão; o gerador não acrescenta mais o sufixo `[xxxxxxxx]` com o ID do grupo. Se duas combinações produzirem a mesma descrição Service, a geração falha com diagnóstico em vez de criar serviços duplicados.
 
 ## Arquivos do projeto (nomes com EOS)
 
@@ -138,7 +151,7 @@ O arquivo `defender_servidores.json` contém:
 {
   "metadata": {
     "plugin": "check_EOS_defender_servers",
-    "version": "202612171726",
+    "version": "202612181613",
     "timestamp": "2026-11-25 16:30:00"
   },
   "summary": {

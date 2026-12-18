@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Nagios Plugin - check_EOS_defender_servers.py
-Plugin version: 202612171726 (YYYYMMDDHHMM; timestamp assigned on 2026-12-17 17:26)
+Plugin version: 202612181613 (YYYYMMDDHHMM; timestamp assigned on 2026-12-18 16:13)
 
 Conecta ao Microsoft Defender for Endpoint via API, executa query KQL
 para inventário de software em servidores com vulnerabilidades e dados
@@ -1026,15 +1026,15 @@ def format_aggregate_eos(item):
     eos_date = get_best_eos_date(item)
     parsed = parse_date_value(eos_date)
     if parsed is None:
-        return "EOS confirmado; data não informada"
+        return "data não informada"
     now_utc = datetime.now(timezone.utc)
     if parsed > now_utc:
-        return "EOS vence em {0}".format(
+        return "vence em {0}".format(
             format_remaining_calendar_duration(parsed, now_utc)
         )
     duration = eos_overdue_duration(parsed, now_utc)
     if duration is None:
-        return "EOS venceu"
+        return "venceu"
     months, days = duration
     if months >= 1:
         duration_text = "{0} {1}".format(
@@ -1042,7 +1042,7 @@ def format_aggregate_eos(item):
         )
     else:
         duration_text = "{0} {1}".format(days, "dia" if days == 1 else "dias")
-    return "EOS venceu há {0}".format(duration_text)
+    return "venceu há {0}".format(duration_text)
 
 
 def format_machine_eos_line(item, machine_name=None):
@@ -1059,11 +1059,37 @@ def format_machine_eos_line(item, machine_name=None):
     machines = sorted(set([
         str(host).strip() for host in machines if str(host).strip()
     ]), key=lambda value: value.lower())
+    machine_text = format_machine_names_compact(machines)
     source = item.get("FonteEOS") or "não informada"
-    return "máquinas: {0} - {1} - fonte: {2}".format(
-        ", ".join(machines) if machines else "não informadas",
+    return "MÁQs: {0} / EOS: {1} / FONTE: {2}".format(
+        machine_text,
         format_aggregate_eos(item), source
     )
+
+
+def format_machine_names_compact(machines):
+    """Compress one shared DNS suffix while retaining every host label."""
+    if not machines:
+        return "não informadas"
+    labels = [host.rstrip(".").split(".") for host in machines]
+    common_suffix = []
+    if all(len(parts) > 2 for parts in labels):
+        for values in zip(*[list(reversed(parts)) for parts in labels]):
+            normalized = set([value.lower() for value in values])
+            if len(normalized) != 1:
+                break
+            common_suffix.append(values[0])
+    # Keep at least two labels as a useful domain, and ensure each host retains
+    # a non-empty unique prefix before abbreviating.
+    if len(common_suffix) >= 2 and all(
+        len(parts) > len(common_suffix) for parts in labels
+    ):
+        suffix = list(reversed(common_suffix))
+        short_names = [".".join(parts[:-len(suffix)]) for parts in labels]
+        return "{0} (.{1})".format(
+            ", ".join(short_names), ".".join(suffix)
+        )
+    return ", ".join(machines)
 
 
 def add_calendar_months(value, months):
@@ -1331,10 +1357,11 @@ def generate_services_from_json(path, json_path):
 
     lines = [
         "# Um serviço Nagios por fabricante/software/versão, agregado entre servidores.",
-        "# Status Information lista máquinas uma vez, prazo EOS agregado e fonte.",
+        "# Status Information: MÁQs / EOS / FONTE (rótulos em maiúsculas para destaque).",
         "# Agrupados no host EOS_DEFENDER; revise antes de incluir no Nagios.",
         "",
     ]
+    used_service_labels = {}
     for group_id in sorted(grouped.keys()):
         group_rows = grouped[group_id]
         row = aggregate_product_rows(group_rows)
@@ -1342,8 +1369,7 @@ def generate_services_from_json(path, json_path):
         vendor = (row.get("Fabricante") or "").strip()
         software = (row.get("Software") or "software").strip()
         version = (row.get("VersaoInstalada") or "sem-versao").strip()
-        # Service shows the product/version; digest suffix keeps the object name
-        # unique for Nagios without adding hostnames to that column.
+        # Service shows only the product/version; no hash/group ID in brackets.
         if normalize_text(vendor) == normalize_text(software):
             product_label = software
         else:
@@ -1351,8 +1377,17 @@ def generate_services_from_json(path, json_path):
         service_label = "EOS - {0} v{1}".format(product_label, version).strip()
         service_label = re.sub(r"[^A-Za-z0-9._ -]+", "-", service_label)
         service_label = re.sub(r"\s+", " ", service_label).strip()
-        # Nagios exige descrições únicas sob o mesmo host sintético.
-        service_label = service_label[:120] + " [{0}]".format(item_id[:8])
+        service_label = service_label[:120]
+        if service_label in used_service_labels:
+            print(
+                "DEFENDER UNKNOWN - descrições Service duplicadas após remover "
+                "o sufixo [ID]: {0} (grupos {1} e {2}); ajuste os nomes "
+                "Fabricante/Software/Versão antes de gerar a configuração.".format(
+                    service_label, used_service_labels[service_label], group_id
+                )
+            )
+            return False
+        used_service_labels[service_label] = group_id
         lines.extend([
             "define service {",
             "    use                     generic-service",
@@ -1661,7 +1696,7 @@ def main():
     output = {
         "metadata": {
             "plugin": "check_EOS_defender_servers",
-            "version": "202612171726",
+            "version": "202612181613",
             "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
             "timestamp_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": "Microsoft Defender for Endpoint - Advanced Hunting + endoflife.date",

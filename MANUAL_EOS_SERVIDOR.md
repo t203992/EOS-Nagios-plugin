@@ -3,17 +3,22 @@
 ## Objetivo
 O plugin consulta o **Microsoft Defender for Endpoint (Advanced Hunting)** para coletar inventário de software em servidores e informações de fim de suporte (EOS). Quando o Defender não possui informação de EOS, o plugin consulta a API pública do **endoflife.date** para tentar enriquecer os dados.
 
-**Versão documentada do plugin:** `202612171726`, no formato `AAAAMMDDHHMM`. O código contém essa versão no comentário inicial e a coleta a grava em `metadata.version` no JSON.
+**Versão documentada do plugin:** `202612181613`, no formato `AAAAMMDDHHMM`. O código contém essa versão no comentário inicial e a coleta a grava em `metadata.version` no JSON.
 
 O resultado é salvo em JSON. No Nagios, cada grupo de fabricante/software/versão tem um serviço agregado sobre as máquinas afetadas, agrupado sob o host sintético **`EOS_DEFENDER`**. Uma coleta central atualiza o JSON; os serviços individuais só leem esse arquivo. A coluna Service identifica software e versão; Status Information contém apenas hostname(s), prazo EOS e duração.
 
-Classificação padrão dos serviços EOS individuais (meses de calendário):
-- **CRITICAL (2):** EOS vencido há 2 anos ou mais.
-- **WARNING (1):** EOS vencido há 6 meses ou mais, mas menos de 2 anos.
-- **OK (0):** EOS futuro ou vencido há menos de 6 meses.
-- **UNKNOWN (3):** servidor não consta no inventário ou JSON ausente/desatualizado.
+### Tabela de estados EOS
 
-`Status Information` lista todos os hostname(s) uma única vez e, ao final, mostra uma única duração EOS representativa e a fonte (`Defender` ou `endoflife.date`), sem repetir a data literal entre parênteses. Para EOS futuro ou vencido há pelo menos um mês, mostra apenas meses completos; abaixo de um mês, mostra somente dias. Não inclui CVEs, versão, fabricante ou recomendações. Software/versão ficam em Service; outros detalhes ficam no JSON. O estado EOS é **OK** quando futuro ou vencido há menos de 6 meses, **WARNING** quando vencido de 6 meses a menos de 2 anos e **CRITICAL** quando vencido há 2 anos ou mais.
+Os limites são meses de calendário completos. EOS futuro não gera alerta antecipado; CVEs não afetam a severidade deste check EOS.
+
+| Estado Nagios | Código | Critério EOS |
+| --- | ---: | --- |
+| **OK** | 0 | EOS futuro ou vencido há menos de 6 meses |
+| **WARNING** | 1 | EOS vencido há 6 meses ou mais, mas há menos de 24 meses |
+| **CRITICAL** | 2 | EOS vencido há 24 meses ou mais (2 anos completos) |
+| **UNKNOWN** | 3 | Não foi possível determinar o estado, por exemplo servidor não encontrado ou JSON ausente/desatualizado |
+
+`Status Information` usa o formato `MÁQs: ... / EOS: vence em ... / FONTE: ...` ou `MÁQs: ... / EOS: venceu há ... / FONTE: ...`; os rótulos em maiúsculas são destaque textual e não repetem a palavra EOS no valor. Nagios Core exibe texto simples: não interpreta negrito Markdown/HTML. A barra vertical `|` é reservada para separar performance data e não deve ser usada como delimitador. Lista todos os hostname(s) uma única vez, seguidos por uma duração e fonte uma única vez, sem data literal entre parênteses. Para EOS futuro ou vencido há pelo menos um mês, mostra apenas meses completos; abaixo de um mês, mostra somente dias. Não inclui CVEs, fabricante ou recomendações. Software/versão ficam em Service; outros detalhes ficam no JSON. Em serviços agregados, prevalece o pior estado EOS entre as máquinas do grupo.
 
 ## Fontes de dados e comunicação
 
@@ -237,7 +242,7 @@ sudo /opt/nagios/bin/nagios -v /opt/nagios/etc/nagios.cfg
 sudo systemctl reload nagios
 ```
 
-O rascunho agrupa por **fabricante + software + versão instalada**: um serviço agrega o produto/versão entre servidores. A coluna Service identifica produto/versão. `Status Information` lista todas as máquinas do grupo uma vez, seguida de uma única duração EOS representativa e uma única fonte. Para EOS futuro ou vencido há pelo menos um mês, mostra apenas meses completos; abaixo de um mês, somente dias. Não repete a data literal. Não inclui CVEs ou outros dados de inventário, que permanecem no JSON. A severidade usa o pior estado EOS das máquinas. Após instalar esta versão do plugin, execute nova coleta antes de regenerar os serviços.
+O rascunho agrupa por **fabricante + software + versão instalada**: um serviço agrega o produto/versão entre servidores. A coluna Service identifica produto/versão, sem o sufixo `[xxxxxxxx]` do ID do grupo. `Status Information` usa `MÁQs: ... / EOS: vence em ... / FONTE: ...` ou `MÁQs: ... / EOS: venceu há ... / FONTE: ...`; o valor não repete a palavra EOS. Os rótulos em maiúsculas são destaque textual, não negrito renderizado. Não use `|`, reservado no Nagios para separar performance data. Para EOS futuro ou vencido há pelo menos um mês, mostra apenas meses completos; abaixo de um mês, somente dias. Não repete a data literal. Não inclui CVEs ou outros dados de inventário, que permanecem no JSON. Se a remoção do ID resultar em descrições Service duplicadas, a geração para e informa a colisão; ajuste os nomes do produto antes de ativar. A severidade usa o pior estado EOS das máquinas. Após instalar esta versão do plugin, execute nova coleta antes de regenerar os serviços.
 
 Os serviços EOS gerados configuram `ack_EOS_problem` como event handler. Em uma transição para HARD WARNING/CRITICAL no host `EOS_DEFENDER`, o handler envia um acknowledge sticky para `/opt/nagios/var/rw/nagios.cmd`. Assim, saem de **Problems → Services (Unhandled)**, mas permanecem monitorados e visíveis em Services com seu estado real. Os problemas que já estavam HARD antes da instalação precisam de acknowledge inicial na interface; o event handler não é executado retroativamente. Verifique antes que o usuário Nagios pode escrever no command file; se não puder, não mude permissões sem o administrador. Com `notifications_enabled 0`, as notificações continuam desligadas.
 
