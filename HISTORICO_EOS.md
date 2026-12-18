@@ -13,8 +13,9 @@ Plugin Nagios que coleta inventário de software do grupo `Servidores` no Micros
 - O serviço EOS é agregado por **fabricante + software + versão instalada**; máquinas com a mesma combinação compartilham um serviço.
 - O JSON preserva registros por máquina e CVEs detalhados. CVEs **não alteram** a severidade do check EOS e não aparecem em `Status Information`.
 - `Status Information` enumera cada hostname do grupo uma vez, seguido por uma única duração EOS representativa e uma fonte (`Defender` ou `endoflife.date`), uma vez.
-- Formato textual de `Status Information`: `MÁQs: ... / EOS: venceu há ... / FONTE: ...` (ou `EOS: vence em ...`). Não repetir EOS no valor. Rótulos em maiúsculas são destaque textual, não negrito Markdown/HTML; evitar `|`, reservado para performance data.
+- Formato textual atual de `Status Information`: `MÁQs: ... / EOS: venceu há ... / FONTE: ...` (ou `EOS: vence em ...`). O valor após `EOS:` não deve repetir a palavra EOS. O separador é `/`; não usar `|` (Nagios reserva-o para performance data). Rótulos em maiúsculas são destaque textual, não negrito Markdown/HTML.
 - A descrição `Service` exibe fabricante/software/versão sem o sufixo `[xxxxxxxx]` do identificador de grupo. Se descrições ficarem duplicadas, a geração da configuração para com diagnóstico em vez de criar serviços duplicados.
+- O rótulo `MÁQs:` lista todos os hosts. Se todos tiverem sufixo DNS comum, pode abreviá-lo uma vez ao fim, por exemplo `host-a, host-b (.tce.es.gov.br)`, preservando todos os nomes.
 - Não incluir a data EOS literal entre parênteses na mensagem agregada.
 - Prazo futuro: meses completos apenas; quando faltar menos de um mês, exibir somente dias. Prazo vencido: meses completos apenas; se ainda não completou um mês, exibir somente dias.
 - Política de estado EOS por meses de calendário: futuro ou vencido há menos de 6 meses = `OK`; vencido de 6 meses até menos de 24 meses = `WARNING`; vencido há 24 meses ou mais = `CRITICAL`.
@@ -46,11 +47,11 @@ Remoto: `https://github.com/t203992/EOS-Nagios-plugin`, branch `main`.
 
 ## Estado do GitHub conhecido
 
-- Commits `f991123` (`Refine EOS status output and documentation`) e `e5702bb` (`Add EOS task continuity history`) foram enviados à branch `main`.
-- O último commit conhecido no GitHub antes das alterações atuais é `e5702bb`.
-- Alterações locais posteriores ainda não commitadas: tabela de severidades EOS documentada; formato `MÁQs: ... / EOS: ... / FONTE: ...`; compactação de sufixo DNS comum em listas longas de máquinas; remoção do sufixo `[xxxxxxxx]` de Service, com detecção e erro em caso de descrição duplicada.
-- A versão local do plugin/documentação foi atualizada para `202612181613`. O teste de sintaxe Python 3.5, saída agregada e geração de um serviço sem sufixo passaram. As alterações atuais **ainda não foram commitadas nem enviadas ao GitHub ou instaladas no servidor**.
-- Antes de publicar, executar `git status`, `git diff --check`, validar os cenários de colisão de descrição e então commitar/enviar as mudanças pendentes.
+- Repositório: `https://github.com/t203992/EOS-Nagios-plugin`, branch `main`.
+- Commits recentes publicados: `f991123` (`Refine EOS status output and documentation`), `e5702bb` (`Add EOS task continuity history`) e `82a5a6a` (`Format EOS status and service labels`).
+- O commit `82a5a6a` publica plugin e documentação com versão `202612181613`.
+- Em uma máquina nova, clonar/atualizar `main`, ler este arquivo e `MANUAL_EOS_SERVIDOR.md`; conferir o commit atual com `git log -1 --oneline` e o estado da árvore com `git status --short`.
+- O commit publicado foi validado com gramática Python 3.5, testes da saída agregada para EOS vencido/futuro, lista longa de hosts com sufixo DNS compartilhado e geração do `.cfg` sem `[ID]`. `git diff --check` passou antes da publicação.
 
 ## Estado do servidor conhecido
 
@@ -70,17 +71,33 @@ Fatos observados:
 - Coleta manual como usuário `nagios` teve sucesso e atualizou o JSON.
 - Execução agendada foi observada em 2026-12-17 18:00:12 (-03), com 82 servidores, 12696 linhas Defender, 361 itens EOS e 66 grupos de produto/versão.
 - Uma instalação anterior do plugin foi testada com `--check-item` e produziu saída agregada no formato `máquinas: ... - EOS venceu há ... - fonte: endoflife.date`.
-- A versão local mais recente `202612171726` **não foi confirmada como instalada** no servidor. SSH/SCP a partir do ambiente OpenCode falhou com `Permission denied (publickey,password)`; o usuário executou cópias pelo PowerShell/terminal SSH próprio.
+- Depois disso, o usuário conseguiu instalar uma versão intermediária: foi compartilhado output `MÁQs: dsnv11.tce.es.gov.br | EOS: EOS venceu há 14 meses | FONTE: endoflife.date`. Isso comprovou plugin atualizado naquela etapa, mas a saída ainda tinha `|` e repetia EOS.
+- A versão atual publicada, `202612181613`, altera o formato para `/`, remove a repetição de EOS após o rótulo, comprime domínios DNS comuns e remove `[xxxxxxxx]` de Service na configuração gerada. **Não há confirmação de que esta versão final foi copiada para o servidor**, nem de que o arquivo `check_EOS_defender_machines.cfg` foi regenerado com descrições sem ID.
+- SSH/SCP a partir do ambiente OpenCode falhou com `Permission denied (publickey,password)`; para deploy, o usuário precisa copiar via PowerShell/sessão SSH própria.
 - Não recarregar Nagios só porque o plugin mudou. Quando `.cfg` muda, fazer backup, validar `sudo /opt/nagios/bin/nagios -v /opt/nagios/etc/nagios.cfg` e só então `sudo systemctl reload nagios`.
 
-## Próximos passos recomendados
+## Resumo deste trecho do chat e próximos passos
 
-1. No repositório, revisar as alterações locais posteriores a `f991123`, testar Python 3.5 e confirmar versões em plugin, README e manual.
-2. Commitar e enviar ao GitHub as mudanças de formatação temporal posteriores ao commit conhecido, junto com este histórico.
-3. Para atualizar o servidor, copiar o plugin para `/tmp`, fazer backup do plugin ativo, instalar com dono/permissões apropriados e executar `py_compile`.
-4. Testar um ID real de `ProductGroupId` usando `--check-item`; confirmar que EOS vencido de mais de um mês mostra somente meses e um EOS com menos de um mês mostra somente dias.
-5. Forçar rechecagem dos serviços de produto EOS através da interface do Nagios ou `SCHEDULE_FORCED_SVC_CHECK` no command file. Isso relê o JSON, não coleta.
-6. Para atualizar os dados imediatamente, executar o wrapper como `nagios`; automaticamente, cron roda a cada seis horas. Não é necessário reload para uma nova coleta/JSON.
+Pedidos recentes:
+
+1. Reduzir texto EOS futuro/vencido para uma unidade: meses completos; se menos de um mês, somente dias.
+2. Em serviços com vários servidores, mostrar todos os hosts e uma única informação EOS e fonte.
+3. Destacar semanticamente com `MÁQs:`, `EOS:` e `FONTE:`. Nagios Core não renderiza negrito Markdown/HTML.
+4. Não usar `|`; ficou decidido usar `/` como separador.
+5. Não repetir a palavra EOS no valor: usar `EOS: venceu há 14 meses` ou `EOS: vence em 18 dias`.
+6. Remover o sufixo `[xxxxxxxx]` da coluna `Service`. O gerador detecta descrições duplicadas e aborta em vez de emitir objetos conflitantes.
+7. Com listas longas, compactar um sufixo DNS comum uma vez para aumentar espaço e preservar todos os hosts.
+8. Incluir tabela de estados EOS em README/manual: `OK` futuro ou <6 meses vencido; `WARNING` de 6 a <24 meses vencido; `CRITICAL` >=24 meses; `UNKNOWN` para falha/estado não determinável. Meses de calendário; CVEs não alteram severidade EOS.
+
+Estado corrente/ações pendentes:
+
+1. O GitHub já contém esses arquivos no commit `82a5a6a`; não refazer o push sem novas alterações.
+2. Aplicar no servidor a versão `202612181613`: enviar `check_EOS_defender_servers.py` para `/tmp`, fazer backup do plugin, instalar e executar `py_compile`.
+3. Testar um ProductGroupId real com `--check-item`; formato esperado, sem pipe e sem repetição de EOS, por exemplo `MÁQs: host-a, host-b (.tce.es.gov.br) / EOS: venceu há 14 meses / FONTE: endoflife.date`.
+4. Gerar nova configuração de serviços em `/tmp/check_EOS_defender_machines.cfg`, revisar diff, confirmar ausência de `[xxxxxxxx]` e que não houve erro de colisão. Fazer backup antes de instalar o arquivo gerado.
+5. Validar com `sudo /opt/nagios/bin/nagios -v /opt/nagios/etc/nagios.cfg`; só com zero erros recarregar Nagios. Depois forçar rechecagem dos serviços EOS.
+6. Autenticação SSH/SCP do OpenCode para o host não estava disponível; fornecer comandos para a sessão autorizada do usuário, sem pedir ou registrar senhas.
+7. A coleta de dados segue pelo cron existente a cada seis horas. Se alterar somente JSON, não precisa reload; se substituir configuração `.cfg`, precisa validar e reload.
 
 ## Observações de segurança e operação
 
