@@ -48,8 +48,8 @@ Remoto: `https://github.com/t203992/EOS-Nagios-plugin`, branch `main`.
 ## Estado do GitHub conhecido
 
 - Repositório: `https://github.com/t203992/EOS-Nagios-plugin`, branch `main`.
-- Commits recentes publicados: `f991123` (`Refine EOS status output and documentation`), `e5702bb` (`Add EOS task continuity history`) e `82a5a6a` (`Format EOS status and service labels`).
-- O commit `82a5a6a` publica plugin e documentação com versão `202612181613`.
+- Commits recentes publicados: `f991123` (`Refine EOS status output and documentation`), `e5702bb` (`Add EOS task continuity history`), `82a5a6a` (`Format EOS status and service labels`) e `e54beb6` (`Update EOS chat continuity notes`).
+- O commit `82a5a6a` publica plugin e documentação com versão `202612181613`; `e54beb6` atualiza este histórico para registrar o chat e pendências de instalação.
 - Em uma máquina nova, clonar/atualizar `main`, ler este arquivo e `MANUAL_EOS_SERVIDOR.md`; conferir o commit atual com `git log -1 --oneline` e o estado da árvore com `git status --short`.
 - O commit publicado foi validado com gramática Python 3.5, testes da saída agregada para EOS vencido/futuro, lista longa de hosts com sufixo DNS compartilhado e geração do `.cfg` sem `[ID]`. `git diff --check` passou antes da publicação.
 
@@ -91,7 +91,7 @@ Pedidos recentes:
 
 Estado corrente/ações pendentes:
 
-1. O GitHub já contém esses arquivos no commit `82a5a6a`; não refazer o push sem novas alterações.
+1. O GitHub já contém o plugin/documentação no commit `82a5a6a` e este histórico atualizado no commit `e54beb6`; não refazer o push sem novas alterações.
 2. Aplicar no servidor a versão `202612181613`: enviar `check_EOS_defender_servers.py` para `/tmp`, fazer backup do plugin, instalar e executar `py_compile`.
 3. Testar um ProductGroupId real com `--check-item`; formato esperado, sem pipe e sem repetição de EOS, por exemplo `MÁQs: host-a, host-b (.tce.es.gov.br) / EOS: venceu há 14 meses / FONTE: endoflife.date`.
 4. Gerar nova configuração de serviços em `/tmp/check_EOS_defender_machines.cfg`, revisar diff, confirmar ausência de `[xxxxxxxx]` e que não houve erro de colisão. Fazer backup antes de instalar o arquivo gerado.
